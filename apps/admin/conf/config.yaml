@@ -1,0 +1,23 @@
+server:
+  http:
+    addr: 0.0.0.0:8000
+    timeout: 5s
+data:
+  redis:
+    addr: ${REDIS_ADDR:127.0.0.1:6379}
+    username: ""
+    password: ""
+    d_b: 0
+    dial_timeout: 3s
+    read_timeout: 0.2s
+    write_timeout: 0.2s
+    pool_size: 10
+    min_idle_conns: 5
+    enable_tls: false
+    host: 127.0.0.1
+consul:
+  address: 127.0.0.1:8500
+  scheme: http
+  datacenter: dc1
+  token: ""
+  wait_time: 5s
