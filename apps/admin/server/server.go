@@ -1,70 +1,42 @@
 package server
 
 import (
-	"github.com/go-kratos/kratos/contrib/registry/consul/v3"
-	"github.com/go-kratos/kratos/v3/registry"
+	"context"
+	"net/http"
+
+	kratoshttp "github.com/go-kratos/kratos/v3/transport/http"
 	"github.com/google/wire"
 	"github.com/gucooing/gateapi/apps/admin/conf"
-	"github.com/gucooing/gateapi/pkg/grpc"
-	"github.com/gucooing/gateapi/pkg/utils"
-	"github.com/hashicorp/consul/api"
-	"net"
-	"net/url"
+	"github.com/gucooing/gateapi/pkg/health"
+	"github.com/gucooing/gateapi/pkg/observability"
 )
 
-// ProviderSet is server providers.
-var ProviderSet = wire.NewSet(NewHTTPServer, NewRegistrar, NewDiscovery, grpc.NewBusinessGrpcClient, GetALLEndpoints)
+var ProviderSet = wire.NewSet(NewHTTPServer, NewManagementServer)
 
-func GetALLEndpoints(cfg *conf.Server) ([]*url.URL, error) {
-	_, port, err := net.SplitHostPort(cfg.Http.Addr)
+// ManagementServer exposes only infrastructure health and metrics. Its explicit
+// advertised address is separate from the application's business listener.
+// It intentionally does not implement transport.Endpointer.
+type ManagementServer struct{ server *kratoshttp.Server }
+
+func NewManagementServer(c *conf.Server, h *health.Health, metrics *observability.Metrics, tracing *observability.Tracing) (*ManagementServer, error) {
+	endpoint, err := c.ManagementEndpoint()
 	if err != nil {
 		return nil, err
 	}
-	return utils.GetURLs("http", port), nil
+	cfg := c.GetManagement()
+	srv := kratoshttp.NewServer(
+		kratoshttp.Address(cfg.GetAddr()), kratoshttp.Endpoint(endpoint),
+		kratoshttp.Timeout(cfg.GetTimeout().AsDuration()),
+	)
+	srv.Handle("/livez", observe("/livez", http.HandlerFunc(h.Livez), metrics, tracing))
+	srv.Handle("/readyz", observe("/readyz", http.HandlerFunc(h.Readyz), metrics, tracing))
+	srv.Handle("/metrics", metrics.Handler())
+	return &ManagementServer{server: srv}, nil
 }
 
-func NewRegistrar(cfg *conf.Consul) (registry.Registrar, error) {
-	config := &api.Config{
-		Address:    cfg.Address,
-		Scheme:     cfg.Scheme,
-		PathPrefix: "",
-		Datacenter: cfg.Datacenter,
-		Transport:  nil,
-		HttpClient: nil,
-		HttpAuth:   nil,
-		WaitTime:   cfg.WaitTime.AsDuration(),
-		Token:      cfg.Token,
-		TokenFile:  "",
-		Namespace:  "",
-		Partition:  "",
-		TLSConfig:  api.TLSConfig{},
-	}
-	client, err := api.NewClient(config)
-	if err != nil {
-		return nil, err
-	}
-	return consul.New(client), nil
+func observe(route string, handler http.Handler, metrics *observability.Metrics, tracing *observability.Tracing) http.Handler {
+	return tracing.HTTPHandler(route, metrics.HTTPHandler(route, handler))
 }
 
-func NewDiscovery(cfg *conf.Consul) (registry.Discovery, error) {
-	config := &api.Config{
-		Address:    cfg.Address,
-		Scheme:     cfg.Scheme,
-		PathPrefix: "",
-		Datacenter: cfg.Datacenter,
-		Transport:  nil,
-		HttpClient: nil,
-		HttpAuth:   nil,
-		WaitTime:   cfg.WaitTime.AsDuration(),
-		Token:      cfg.Token,
-		TokenFile:  "",
-		Namespace:  "",
-		Partition:  "",
-		TLSConfig:  api.TLSConfig{},
-	}
-	client, err := api.NewClient(config)
-	if err != nil {
-		return nil, err
-	}
-	return consul.New(client), nil
-}
+func (s *ManagementServer) Start(ctx context.Context) error { return s.server.Start(ctx) }
+func (s *ManagementServer) Stop(ctx context.Context) error  { return s.server.Stop(ctx) }

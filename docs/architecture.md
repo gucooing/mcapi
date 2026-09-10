@@ -1,4235 +1,985 @@
-# AI Gateway / Proxy Platform 架构设计
+# GateAPI 架构设计（讨论中）
 
-> 状态：Architecture Draft  
-> 目标：作为项目总体架构、模块划分、技术选型及后续 Codex 开发的基础设计文档。
+> 本文记录讨论中已确认的目标设计，尚未形成最终设计书。
+> 后续结论直接修改对应内容，保持一份当前版本。
+> 第 1—9 章定义业务规则，第 10—16 章定义后端服务边界、协作契约与运行机制。
 
----
+## 1. 平台定位
 
-# 1. 项目概述
+GateAPI 是 AI 分发与营销平台，提供管理端和用户端。
 
-本项目是一个面向 AI API 的多协议 Gateway / Proxy 平台。
+用户通过平台提供的标准 AI API 调用多种模型，将接口接入自己的软件。初版对外采用 OpenAI 标准接口，覆盖 Chat Completions、Responses、图片、语音和视频；WebSocket 仅支持 Responses，不包含 Realtime。目前不提供网页内直接使用 AI 的功能。
 
-系统的核心特点不是传统意义上的 API Gateway，而是：
+平台以用户分组和订阅两种方式提供 AI 能力，并支持套餐定价和推广返佣。余额充值部分暂不纳入当前设计。
 
-> **用户使用什么协议访问 Gateway，Gateway 就使用对应协议访问上游 AI Provider。**
+## 2. 来源、管理组与用户供给配置
 
-Gateway 不承担不同 AI 协议之间的统一转换，而是承担：
+### 2.1 来源
 
-- 请求接入
-- 协议识别
-- 协议级请求解析
-- 身份认证
-- 路由
-- Provider 选择
-- 负载均衡
-- 故障转移
-- 限流
-- Usage 统计
-- Token 统计
-- 计费事件生成
-- Streaming 处理
-- 日志
-- 监控
-- 链路追踪
+来源是具体的上游 API 或账号。来源类型包括官方 API 平台和账号反代，二者采用统一的来源抽象，底层接入方式不同。
 
-同时保持客户端和 Provider 之间原有协议的语义。
+每个来源独立配置其支持的模型。不同类型的来源可以共同参与同一模型的负载均衡和故障切换。
 
-例如：
+### 2.2 管理组
+
+管理组用于管理端组织大量来源。例如，可以将 100 个来源分为管理组 A 和管理组 B，方便管理。
+
+- 一个具体来源不能同时属于多个管理组。
+- 一个管理组可以包含多个来源。
+- 管理组可以混合不同平台、不同类型的来源，不要求组内来源类型一致。
+- 管理组不直接作为用户端展示的产品。
+
+### 2.3 用户分组与订阅的绑定关系
+
+用户分组和订阅采用相同的供给配置方式，可以分别配置提供的模型，并绑定多个管理组。
+
+- 一个用户分组或订阅可以绑定多个管理组。
+- 同一个管理组可以被多个用户分组或订阅绑定。
+- 绑定的管理组之间没有先后顺序。
+- 管理组的划分与用户端产品划分独立。管理组 A、B 可以共同为用户分组 1 提供来源。
+
+```mermaid
+flowchart LR
+    S1[具体来源 1] --> A[管理组 A]
+    S2[具体来源 2] --> A
+    S3[具体来源 3] --> B[管理组 B]
+    A --> G[用户分组 1]
+    B --> G
+    A --> P[订阅配置]
+```
+
+图中展示的是来源归属和产品绑定关系，不表示请求逐级经过管理组路由。
+
+### 2.4 两层独立的模型配置
+
+模型能力分别在以下两层配置：
+
+| 配置层 | 配置内容 |
+| --- | --- |
+| 来源层 | 具体来源支持哪些模型。 |
+| 用户分组与订阅层 | 该分组或订阅向用户提供哪些模型。 |
+
+这两层独立配置。调用某个模型时，当前用户分组或订阅需要允许该模型，具体候选来源也需要支持该模型。
+
+来源支持额外配置模型名称映射，将平台统一的模型名映射为该来源实际使用的模型名。用户请求使用平台模型名，调用具体来源时按该来源的映射配置转换模型名。
+
+### 2.5 协议支持判断
+
+后端使用 Go 编写。来源是否支持某种协议，直接根据该来源的实现是否满足对应的 Go 接口判断。选择候选来源时，来源需要实现本次请求协议对应的接口。
+
+各协议保留自身的标准请求、响应、事件和错误语义，不转换为平台自定义的通用 AI 协议。协议实现同时负责上游调用、响应处理与消耗计量；新增来源通过实现相应 Go 接口接入，不复制准入、选源、重试和结算流程。具体执行边界见第 12 章。
+
+## 3. 用户分组与订阅
+
+用户分组是管理端抽象的 AI 产品集合，可以聚合多种 AI 能力，不对应某一种 AI 类型。用户分组只支持余额计费。
+
+### 3.1 模型统一价格与用户产品倍率
+
+管理端为模型配置统一的基础计费价格，并将该价格展示给用户。统一价格包含两类公开计费价格：
+
+| 计费方式 | 计费内容 | 示例 |
+| --- | --- | --- |
+| Token 余额计费 | 输入 Token、输出 Token、缓存等 Token 用量对应的余额价格，属于同一套余额计费方式。 | 按实际 Token 用量计算余额。 |
+| 次数计费 | 一次模型调用需要消耗的次数。 | 一次调用消耗 3 次，或 0.1 次。 |
+
+用户分组和订阅分别配置价格倍率，倍率也公开展示给用户。用户分组和选择余额计费的订阅使用余额基础计费价格；选择次数计费的订阅使用次数基础计费价格。对应的基础计费价格结合当前用户分组或订阅的价格倍率计算实际消耗。
+
+管理端修改模型统一基础价格后，新的价格实时作用于已配置的用户分组和已购买的订阅；已受理请求仍使用受理时确定的计费依据。
+
+用户分组和订阅的价格倍率可以由管理员在后台统一调整，属于额外的管理操作。调整后由系统直接采用新的倍率，用户不需要主动触发。
+
+请求受理时确定本次模型基础价格和当前用户分组或订阅的价格倍率，并保存在预扣记录中。后续来源重试和最终结算沿用这份依据，执行期间调价不改变本次费用。计算方式如下：
 
 ```text
-Client
-  |
-  | OpenAI HTTP API
-  v
-Gateway
-  |
-  | OpenAI HTTP API
-  v
-OpenAI Provider
+Token 余额实际计费 = 各 Token 计费项费用合计 × 分组或订阅价格倍率
+各 Token 计费项费用 = Σ(Token 用量 × 对应基础单价)
+次数实际消耗 = 次数基础计费价格 × 分组或订阅价格倍率
 ```
 
-或者：
+### 3.2 用户供给项的计费类型
 
-```text
-Client
-  |
-  | Anthropic HTTP + SSE
-  v
-Gateway
-  |
-  | Anthropic HTTP + SSE
-  v
-Anthropic Provider
-```
+用户分组和订阅的计费类型规则不同：
 
-或者：
+| 用户供给项 | 计费类型 |
+| --- | --- |
+| 用户分组 | 固定使用余额计费。 |
+| 订阅 | 创建时选择余额计费或次数计费，不能同时使用两种计费类型。 |
 
-```text
-Client
-  |
-  | WebSocket
-  v
-Gateway
-  |
-  | WebSocket
-  v
-Provider
-```
+用户分组和订阅的供给配置相同，区别在于获得方式和消费方式：
 
-或者：
+| 项目 | 用户分组 | 订阅 |
+| --- | --- | --- |
+| 获得方式 | 管理端配置后直接展示给用户。 | 用户购买。 |
+| 消费方式 | 使用时扣用户余额。 | 使用用户购买的订阅额度。 |
 
-```text
-Client
-  |
-  | gRPC
-  v
-Gateway
-  |
-  | gRPC
-  v
-Provider
-```
+管理端修改用户分组配置后，对正在使用该分组的用户实时生效，用户分组不生成购买快照。
 
----
+一个用户可以同时拥有多个订阅，也可以重复购买同一个订阅商品。每次购买都新增一份独立订阅，各自拥有配置快照、有效期和额度。
 
-# 2. 核心架构原则
+### 3.3 余额与订阅购买
 
-## 2.1 Gateway 不是传统 RPC Microservice
+余额就是用户的钱包余额。充值金额进入钱包，订阅属于可购买的商品，用户购买订阅时从钱包中扣款，购买成功后获得该订阅配置的有效期和额度。
 
-Gateway 是 Data Plane，而不是普通的业务微服务。
+用户分组的使用直接扣钱包余额；订阅购买扣钱包余额，购买后的调用按照订阅自身的计费类型消耗订阅额度。
 
-不应该强制使用类似：
+订阅购买后不支持退款。
 
-```text
-Proto
-  ↓
-Generated Service
-  ↓
-Transport
-  ↓
-Business Service
-```
+余额充值、充值套餐及充值优惠券暂不处理，本文不规定其配置和流程。
 
-这种模型。
+### 3.4 用户分组与订阅的并发限制
 
-Gateway 的核心模型是：
+用户分组和订阅均可配置总并发上限和模型并发上限，这些配置向用户公开展示。
 
-```text
-Connection
-  ↓
-Protocol
-  ↓
-Request / Response Stream
-  ↓
-Inspect + Forward
-```
+这些并发限制按单个用户分别统计，依据该用户在当前分组或订阅中的并发占用执行。模型并发占用该用户在当前分组或订阅中的总并发。
 
----
+## 4. 用户订阅的有效期与额度
 
-## 2.2 对外协议保持原始协议
+订阅在创建时确定计费类型，额度按所选类型计量。订阅可以选择余额计费或次数计费：
 
-核心原则：
+| 订阅计费类型 | 订阅额度示例 | 消耗方式 |
+| --- | --- | --- |
+| 按次数计费 | 100 次数额度 | 按模型单次调用的次数价格扣减。 |
+| 按 Token 计费 | 100 余额 | 根据 Token 用量计算费用，从该订阅的余额额度中扣减。 |
 
-```text
-Client Protocol == Provider Protocol
-```
+这里的余额额度属于用户购买的该订阅，受该订阅的有效期和额度规则约束。
 
-例如：
+### 4.1 请求预扣与最终结算
 
-```text
-OpenAI HTTP
-    ↓
-OpenAI HTTP
-```
+预扣值是管理端统一配置的系统级参数，不与模型、用户分组或订阅单独关联。
 
-```text
-Anthropic HTTP
-    ↓
-Anthropic HTTP
-```
+每次请求发生时，先按照管理端配置的预扣值，从当前用户分组或订阅的可用余额或额度中预扣。
 
-```text
-WebSocket
-    ↓
-WebSocket
-```
+请求最终成功后，按照成功结果的实际消耗进行结算：实际消耗高于预扣值时补扣差额，实际消耗低于预扣值时退回差额。余额计费和次数计费都遵循这套多退少补规则。
 
-```text
-gRPC
-    ↓
-gRPC
-```
+订阅在请求开始时只要求剩余额度大于 0。即使剩余额度小于系统预扣值，也允许本次请求，预扣后订阅额度可以变成负数；后续请求继续按额度条件检查，额度不再大于 0 时阻拦请求。
 
-不要求统一转换成：
+请求最终失败时，预扣部分全部退回，不产生费用，也不扣减最终额度。
 
-```text
-Internal RPC
-Unified HTTP API
-Unified gRPC API
-```
+客户端断开不等于执行失败。已受理请求继续执行，最终成功正常结算，最终失败退回预扣。请求达到最大执行时长后结束执行，按超时失败收尾；已经成功、仅结算尚未完成的请求继续完成原结算，不因结算通信超时退款。
 
----
+### 4.2 有效期与额度刷新
 
-# 3. 总体架构
+订阅具有有效期，例如一天、一周或一个月。有效期与额度刷新周期分别配置。
 
-```text
-                                  Internet
-                                      |
-                  +-------------------+-------------------+
-                  |                   |                   |
-                  v                   v                   v
-          +---------------+   +---------------+   +---------------+
-          | Gateway Node  |   | Gateway Node  |   | Gateway Node  |
-          |      #1       |   |      #2       |   |      #N       |
-          +-------+-------+   +-------+-------+   +-------+-------+
-                  |                   |                   |
-                  +-------------------+-------------------+
-                                      |
-                              Provider Routing
-                                      |
-             +------------------------+------------------------+
-             |                        |                        |
-             v                        v                        v
-      +--------------+         +--------------+         +--------------+
-      | Provider A   |         | Provider B   |         | Provider C   |
-      | OpenAI       |         | Anthropic    |         | Gemini       |
-      +--------------+         +--------------+         +--------------+
+额度可以设置为不刷新，也可以按周期刷新，例如每天刷新一次或每 7 天刷新一次。周期额度配置包含“周期满额度值”。
 
+进入新周期时，上一周期未用完的额度作废，不累加到新周期。上一周期的剩余额度大于或等于 0 时，新周期额度恢复为周期满额度值。
 
-                    +-----------------------------------+
-                    |            Public Plane            |
-                    |                                   |
-                    | Gateway                           |
-                    | User API                          |
-                    | Admin API                          |
-                    +----------------+------------------+
-                                     |
-                                Internal RPC
-                                     |
-                    +----------------v------------------+
-                    |          Business Plane           |
-                    |                                   |
-                    | Auth Service                      |
-                    | User Service                      |
-                    | Billing Service                   |
-                    | Quota Service                     |
-                    | Provider Service                  |
-                    | Model Service                     |
-                    | Config Service                    |
-                    +----------------+------------------+
-                                     |
-                                 Kratos
-                                     |
-                    +----------------+------------------+
-                    |                                   |
-                  Redis                               MySQL
-                    |
-                   MQ
-```
+如果上一周期的剩余额度为负数，则在该负数上加上周期满额度值，保留超用部分的扣减，避免少计费。例如，周期满额度为 100、刷新前剩余为 -2 时，刷新后的额度为 -2 + 100 = 98。
 
-```
-ai-platform/
-│
-├── go.mod
-├── go.sum
-├── Makefile
-├── AGENTS.md
-│
-├── apps/
-│   │
-│   ├── gateway-api/
-│   │   ├── main.go
-│   │   ├── internal/
-│   │   └── configs/
-│   │
-│   ├── user-api/
-│   │   ├── main.go
-│   │   ├── internal/
-│   │   └── configs/
-│   │
-│   ├── admin-api/
-│   │   ├── main.go
-│   │   ├── internal/
-│   │   └── configs/
-│   │
-│   └── business-service/
-│       ├── main.go
-│       ├── internal/
-│       └── configs/
-│   
-│
-├── api/
-│   ├── auth/
-│   ├── billing/
-│   ├── quota/
-│   ├── provider/
-│   └── config/
-│
-├── pkg/
-│   ├── types/
-│   ├── errors/
-│   ├── middleware/
-│   ├── discovery/
-│   └── clients/
-│
-├── internal/
-│   ├── bootstrap/
-│   ├── logger/
-│   ├── tracing/
-│   └── metrics/
-│
-├── deploy/
-│   ├── docker/
-│   └── k8s/
-│
-└── docs/
-    ├── architecture.md
-    └── protocol/
-```
+订阅到期时，如果剩余额度为负数，超用部分不作额外处理。
 
----
+例如，订阅 A 可以配置为有效期一周、额度不刷新，额度按计费类型设为 100 次数额度或 100 余额。
 
-# 4. 三个对外入口
+### 4.3 对用户已购买订阅的调整
 
-系统存在三个主要的 Public Service。
+用户购买订阅时，系统对订阅配置生成一份属于该用户的快照。购买后的针对性调整只修改这份用户订阅快照。
 
-## 4.1 Gateway
+管理端后续修改订阅商品配置，只影响之后购买的订阅，不影响已经购买的订阅实例。
 
-Gateway 是 AI 数据面。
+用户购买后，管理员可以针对该用户的某个订阅进行调整，包括：
 
-职责：
+- 增加或减少额度。
+- 调整周期满额度值。
+- 调整到期时间。
 
-- AI API 请求接入
-- 多协议支持
-- Provider Routing
-- Streaming
-- Request Inspection
-- Response Inspection
-- Usage Metering
-- Rate Limit
-- Failover
-- Proxy
+订阅的初始配置不代表用户购买后额度和到期时间不可修改。
 
-Gateway 可以部署多个节点。
+### 4.4 主额度与短期用量限制
+
+一个订阅可以在主额度基础上附加短期用量限制。
 
 例如：
 
-```text
-gw-ca-01
-gw-ca-02
-gw-ca-03
-
-gw-us-01
-gw-us-02
-gw-us-03
-
-gw-eu-01
-gw-eu-02
-```
-
-客户端可以直接知道这些节点。
-
----
-
-## 4.2 User API
-
-User API 负责面向普通用户的业务接口。
-
-例如：
-
-```text
-/api/v1/user/profile
-/api/v1/user/api-keys
-/api/v1/user/quota
-/api/v1/user/usage
-/api/v1/user/billing
-/api/v1/user/gateway-nodes
-```
-
-User API 不负责 AI Proxy。
-
----
-
-## 4.3 Admin API
-
-Admin API 负责管理平台。
-
-例如：
-
-```text
-/api/v1/admin/users
-/api/v1/admin/providers
-/api/v1/admin/models
-/api/v1/admin/pricing
-/api/v1/admin/routes
-/api/v1/admin/gateways
-/api/v1/admin/config
-```
-
-Admin API 不负责 AI Proxy。
-
----
-
-# 5. 客户端访问模型
-
-客户端不要求经过统一 Load Balancer。
-
-可以由 User API 返回 Gateway Node 列表。
-
-例如：
-
-```http
-GET /api/v1/user/gateway-nodes
-```
-
-返回：
-
-```json
-{
-  "version": 12,
-  "nodes": [
-    {
-      "id": "gw-ca-01",
-      "endpoint": "https://gw-ca-01.example.com",
-      "region": "ca",
-      "status": "active"
-    },
-    {
-      "id": "gw-ca-02",
-      "endpoint": "https://gw-ca-02.example.com",
-      "region": "ca",
-      "status": "active"
-    },
-    {
-      "id": "gw-us-01",
-      "endpoint": "https://gw-us-01.example.com",
-      "region": "us",
-      "status": "active"
-    }
-  ]
-}
-```
-
-客户端可以自行实现：
-
-- 节点选择
-- 健康检查
-- 故障转移
-- 重试
-- Region 选择
-- 节点缓存
-
----
-
-# 6. 为什么 Gateway 不使用 Kratos 作为核心
-
-Kratos 更适合：
-
-```text
-Business Service
-    |
-    +--- gRPC
-    |
-    +--- Service Discovery
-    |
-    +--- Load Balancing
-    |
-    +--- Middleware
-```
-
-而 Gateway 的实际需求是：
-
-```text
-HTTP/1.1
-HTTP/2
-SSE
-WebSocket
-gRPC
-Streaming
-Protocol Inspection
-Connection Management
-Transparent Forwarding
-```
-
-如果强制使用 Kratos Transport，会造成：
-
-```text
-协议模型受限
-    ↓
-Streaming 能力受限
-    ↓
-Proxy 行为受限
-    ↓
-需要绕过框架
-    ↓
-最终大量自定义
-```
-
-因此：
-
-> **Kratos 不作为 Gateway Data Plane 的基础框架。**
-
----
-
-# 7. Kratos 的正确位置
-
-Kratos 主要用于 Business Plane。
-
-例如：
-
-```text
-Gateway
-   |
-   +---- gRPC ----> Auth Service
-   |
-   +---- gRPC ----> Quota Service
-   |
-   +---- gRPC ----> Billing Service
-   |
-   +---- gRPC ----> Provider Service
-   |
-   +---- gRPC ----> Config Service
-```
-
-Business Service：
-
-```text
-Auth Service
-Quota Service
-Billing Service
-Provider Service
-Config Service
-```
-
-内部使用：
-
-```text
-Kratos
-  |
-  +--- gRPC
-  +--- Service Discovery
-  +--- Load Balancing
-  +--- Middleware
-```
-
----
-
-# 8. Data Plane / Control Plane / Business Plane
-
-系统必须明确区分三个平面。
-
-## 8.1 Data Plane
-
-Data Plane 即 Gateway。
-
-负责：
-
-```text
-接收请求
-    ↓
-协议处理
-    ↓
-请求检查
-    ↓
-路由
-    ↓
-Provider 选择
-    ↓
-请求转发
-    ↓
-响应接收
-    ↓
-响应检查
-    ↓
-响应转发
-```
-
-Data Plane 要求：
-
-- 高性能
-- 低延迟
-- Streaming
-- 尽量无状态
-- 不直接依赖数据库
-- 尽量减少同步业务调用
-
----
-
-## 8.2 Control Plane
-
-Control Plane 负责：
-
-```text
-Provider
-Model
-Route
-Pricing
-Gateway Node
-Policy
-Quota
-Config
-```
-
-例如：
-
-```text
-Admin
-  |
-  v
-Provider Management
-  |
-  v
-Routing Policy
-  |
-  v
-Config Distribution
-  |
-  +------> Gateway #1
-  +------> Gateway #2
-  +------> Gateway #N
-```
-
----
-
-## 8.3 Business Plane
-
-Business Plane 负责：
-
-```text
-User
-Account
-API Key
-Quota
-Billing
-Usage
-Permission
-```
-
-典型服务：
-
-```text
-User Service
-Auth Service
-Quota Service
-Billing Service
-Provider Service
-Model Service
-Config Service
-```
-
----
-
-# 9. Gateway 核心架构
-
-Gateway 内部建议拆成：
-
-```text
-gateway/
-|
-+-- transport/
-|
-+-- proxy/
-|
-+-- protocol/
-|
-+-- routing/
-|
-+-- upstream/
-|
-+-- middleware/
-|
-+-- usage/
-|
-+-- metrics/
-|
-+-- tracing/
-|
-+-- config/
-|
-+-- health/
-|
-+-- runtime/
-```
-
-总体关系：
-
-```text
-                +----------------------+
-                |       Client         |
-                +----------+-----------+
-                           |
-                           v
-                +----------------------+
-                |   Transport Layer    |
-                +----------+-----------+
-                           |
-                           v
-                +----------------------+
-                | Protocol Dispatcher  |
-                +----------+-----------+
-                           |
-          +----------------+----------------+
-          |                |                |
-          v                v                v
-       HTTP/1.1          gRPC          WebSocket
-          |                |                |
-          +----------------+----------------+
-                           |
-                           v
-                +----------------------+
-                | Middleware Pipeline  |
-                +----------+-----------+
-                           |
-          +----------------+----------------+
-          |                |                |
-          v                v                v
-        Auth            Routing         Metering
-                           |
-                           v
-                  +------------------+
-                  | Provider Router  |
-                  +--------+---------+
-                           |
-                           v
-                    Provider Pool
-```
-
----
-
-# 10. Proxy Runtime
-
-Proxy Runtime 是整个系统的核心。
-
-它不负责具体业务，而负责：
-
-```text
-Connection
-Request Stream
-Response Stream
-Forward
-Backpressure
-Timeout
-Cancellation
-Lifecycle
-```
-
-基本原则：
-
-```text
-Forwarding != Inspection
-```
-
----
-
-# 11. Request Pipeline
-
-```text
-Client
-  |
-  v
-Receive Request
-  |
-  v
-Protocol Detection
-  |
-  v
-Authentication
-  |
-  v
-Route Match
-  |
-  v
-Request Inspection
-  |
-  +----------------------+
-  |                      |
-  v                      v
-Forwarder            Usage Parser
-  |                      |
-  v                      v
-Provider             Usage Context
-```
-
----
-
-# 12. Response Pipeline
-
-```text
-Provider
-   |
-   v
-Receive Response
-   |
-   +-----------------------+
-   |                       |
-   v                       v
-Forwarder             Response Parser
-   |                       |
-   v                       v
-Client                Usage Accumulator
-                           |
-                           v
-                      Usage Event
-```
-
-核心模型：
-
-```text
-                 +------------------+
-                 |      Request     |
-                 +--------+---------+
-                          |
-              +-----------+-----------+
-              |                       |
-              v                       v
-         Forwarding               Inspection
-              |                       |
-              v                       v
-          Provider               Metering
-```
-
-Response 同理：
-
-```text
-                 +------------------+
-                 |     Response     |
-                 +--------+---------+
-                          |
-              +-----------+-----------+
-              |                       |
-              v                       v
-         Forwarding               Inspection
-              |                       |
-              v                       v
-           Client                  Billing
-```
-
----
-
-# 13. Streaming 是核心能力
-
-AI Gateway 必须把 Streaming 当成一等公民。
-
-不能采用：
-
-```text
-Provider
-  |
-  v
-完整响应
-  |
-  v
-Parse
-  |
-  v
-发送 Client
-```
-
-因为这样会破坏：
-
-- 首 Token 延迟
-- Streaming
-- 长连接
-- 实时输出
-
-正确方式：
-
-```text
-Provider
-   |
-   | Streaming
-   v
-Gateway
-   |
-   +---------------------> Client
-   |
-   +---------------------> Stream Parser
-                               |
-                               v
-                         Usage Accumulator
-```
-
----
-
-# 14. HTTP / SSE
-
-例如 OpenAI SSE：
-
-```text
-data: {"choices":[{"delta":{"content":"你"}}]}
-
-data: {"choices":[{"delta":{"content":"好"}}]}
-
-data: {"choices":[{"delta":{"content":"！"}}]}
-
-data: [DONE]
-```
-
-Gateway：
-
-```text
-Provider
-   |
-   | SSE Stream
-   v
-Gateway
-   |
-   +---------------------------> Client
-   |
-   +---------------------------> SSE Parser
-                                      |
-                                      v
-                                 Usage Parser
-```
-
-Parser 应支持增量处理。
-
-不能要求完整响应已经结束之后才开始处理。
-
----
-
-# 15. WebSocket
-
-WebSocket 采用：
-
-```text
-Frame Forwarding
-+
-Frame Inspection
-```
-
-模型：
-
-```text
-Client
-   |
-   | WebSocket Frame
-   v
-Gateway
-   |
-   +---------------------> Provider
-   |
-   +---------------------> Inspector
-```
-
-Parser 可以在：
-
-```text
-Text Frame
-Binary Frame
-Control Frame
-```
-
-层进行处理。
-
----
-
-# 16. gRPC
-
-gRPC 不应该被强制转成 HTTP 内部模型。
-
-应该单独使用 gRPC Runtime。
-
-```text
-Client
-   |
-   | gRPC
-   v
-Gateway
-   |
-   +------> gRPC Forward
-   |
-   +------> Message Inspector
-   |
-   v
-Provider
-```
-
-对于 Streaming：
-
-```text
-Client
-   |
-   | gRPC Stream
-   v
-Gateway
-   |
-   +----------------------> Provider
-   |
-   +----------------------> Metering
-```
-
----
-
-# 17. Protocol Adapter
-
-Protocol Adapter 不负责转换协议。
-
-名字虽然叫 Adapter，但职责是：
-
-```text
-Protocol Inspection
-Protocol Parsing
-Usage Extraction
-Request Metadata Extraction
-Response Metadata Extraction
-```
-
-例如：
-
-```text
-protocol/
-|
-+-- http/
-|   |
-|   +-- openai/
-|   +-- anthropic/
-|   +-- gemini/
-|   +-- custom/
-|
-+-- websocket/
-|
-+-- grpc/
-|
-+-- sse/
-```
-
----
-
-# 18. Protocol Inspector 接口
-
-建议定义统一的协议解析接口。
-
-示例：
-
-```go
-type ProtocolInspector interface {
-    InspectRequest(ctx *RequestContext) (*RequestMeta, error)
-
-    InspectRequestChunk(
-        ctx *RequestContext,
-        chunk []byte,
-    ) (*UsageDelta, error)
-
-    InspectResponse(
-        ctx *ResponseContext,
-        chunk []byte,
-    ) (*UsageDelta, error)
-
-    OnRequestComplete(
-        ctx *RequestContext,
-    ) (*Usage, error)
-
-    OnResponseComplete(
-        ctx *ResponseContext,
-    ) (*Usage, error)
-}
-```
-
-注意：
-
-这个接口只负责：
-
-```text
-Inspect
-Parse
-Extract
-Accumulate
-```
-
-不负责：
-
-```text
-Forward
-Route
-Billing DB
-```
-
----
-
-# 19. Usage Model
-
-不同 Provider 的 Usage 表达形式可能不同。
-
-因此必须有自己的内部模型。
-
-建议：
-
-```go
-type Usage struct {
-    InputTokens            int64
-    OutputTokens           int64
-    CachedInputTokens      int64
-    ReasoningTokens        int64
-    AudioInputTokens       int64
-    AudioOutputTokens      int64
-    ImageInputTokens       int64
-    ImageOutputTokens      int64
-    TotalTokens            int64
-}
-```
-
-具体字段可以按照实际 Provider 持续扩展。
-
----
-
-# 20. Usage Event
-
-Usage Parser 不应该直接访问 Billing Database。
-
-建议：
-
-```go
-type UsageEvent struct {
-    RequestID   string
-    UserID      string
-    APIKeyID    string
-
-    Provider    string
-    Model       string
-    Region      string
-    Protocol    string
-
-    Usage       Usage
-
-    StartedAt   time.Time
-    FinishedAt  time.Time
-
-    Status      string
-    ErrorCode   string
-}
-```
-
-然后：
-
-```text
-Protocol Parser
-      |
-      v
-UsageAccumulator
-      |
-      v
-UsageEvent
-      |
-      v
-Message Queue
-      |
-      v
-Billing Service
-```
-
----
-
-# 21. Billing 架构
-
-不要：
-
-```text
-Gateway
-  |
-  | 每个请求同步调用
-  v
-Billing Service
-  |
-  v
-Database
-```
-
-更推荐：
-
-```text
-Gateway
-  |
-  v
-Usage Event
-  |
-  v
-MQ
-  |
-  v
-Billing Service
-  |
-  +----> Balance
-  +----> Usage
-  +----> Invoice
-  +----> Accounting
-```
-
----
-
-# 22. 为什么使用事件驱动计费
-
-主要原因：
-
-1. 不让 Billing 成为 Proxy 关键路径上的强依赖。
-2. Provider 响应速度不应该因为 Billing 延迟而受到影响。
-3. 支持异步统计。
-4. 支持重复消费和重放。
-5. 支持后续重新计算价格。
-6. 支持审计。
-7. 支持高并发。
-
----
-
-# 23. Billing 必须支持幂等
-
-同一个 Request 可能因为：
-
-```text
-Retry
-Gateway Reconnect
-Provider Retry
-MQ Redelivery
-Consumer Retry
-```
-
-产生重复事件。
-
-因此：
-
-```text
-UsageEvent
-```
-
-必须有唯一的：
-
-```text
-RequestID
-UsageEventID
-```
-
-Billing Service 必须保证：
-
-```text
-same event -> only charged once
-```
-
----
-
-# 24. Request Usage / Response Usage
-
-不能只依赖 Provider 返回的 Usage。
-
-建议保存：
-
-```text
-Request Usage
-     |
-     v
-Provider Response Usage
-     |
-     v
-Gateway Observed Usage
-     |
-     v
-Billing Reconciliation
-```
-
-例如：
-
-```text
-Request:
-    estimated input tokens
-
-Provider:
-    reported input tokens
-    reported output tokens
-    cached tokens
-
-Gateway:
-    stream observed data
-```
-
-最终：
-
-```text
-Usage Reconciliation
-```
-
-决定最终计费数据。
-
----
-
-# 25. Router
-
-Router 是另一个核心模块。
-
-Router 不属于 Protocol 层。
-
-Protocol 层只负责解析：
-
-```text
-model
-tenant
-provider
-region
-stream
-priority
-```
-
-然后交给 Router。
-
----
-
-# 26. Router 输入
-
-推荐：
-
-```go
-type RouteRequest struct {
-    TenantID    string
-    UserID      string
-    APIKeyID    string
-
-    Protocol    string
-    Model       string
-    Provider    string
-
-    Region      string
-
-    Stream      bool
-
-    Priority    int
-}
-```
-
-Router 输出：
-
-```go
-type RouteTarget struct {
-    ProviderID  string
-    EndpointID  string
-    Endpoint    string
-
-    Protocol    string
-    Model       string
-}
-```
-
----
-
-# 27. Provider Pool
-
-Provider 不应该只是一个 URL。
-
-建议抽象为：
-
-```text
-Provider
- |
- +-- Endpoint
- |    |
- |    +-- Address
- |    +-- Protocol
- |    +-- Region
- |    +-- Model
- |    +-- Weight
- |    +-- Health
- |    +-- Latency
- |    +-- Concurrency
- |
- +-- HealthChecker
- |
- +-- LoadBalancer
- |
- +-- CircuitBreaker
- |
- +-- ConnectionPool
-```
-
----
-
-# 28. Provider Routing
-
-例如：
-
-```text
-             Request
-                |
-                v
-          Model Router
-                |
-       +--------+--------+
-       |        |        |
-       v        v        v
-   Provider A Provider B Provider C
-       |        |        |
-       v        v        v
-   Endpoint   Endpoint   Endpoint
-```
-
-路由条件可以包括：
-
-```text
-Model
-Provider
-Region
-Tenant
-User
-Cost
-Weight
-Availability
-Latency
-Concurrency
-Quota
-```
-
----
-
-# 29. Load Balancing
-
-Provider 内部可以支持：
-
-```text
-Weighted Round Robin
-P2C
-Random
-Least Connection
-Latency Based
-Health Based
-Cost Based
-```
-
-第一阶段可以只实现：
-
-```text
-Weighted Round Robin
-```
-
-之后再逐步增加。
-
----
-
-# 30. Health Check
-
-Provider Endpoint 必须有：
-
-```text
-Healthy
-Unhealthy
-Degraded
-Draining
-Disabled
-```
-
-例如：
-
-```text
-Endpoint A
-    healthy
-
-Endpoint B
-    degraded
-
-Endpoint C
-    unhealthy
-```
-
-Router 不应该把新的请求发送给：
-
-```text
-unhealthy
-```
-
-对于：
-
-```text
-draining
-```
-
-节点可以停止接收新的请求，但等待现有 Streaming 完成。
-
----
-
-# 31. Failover
-
-典型流程：
-
-```text
-Request
-   |
-   v
-Provider A
-   |
-   X
-   |
-   v
-Provider B
-   |
-   v
-Success
-```
-
-但是 Streaming 请求必须特别谨慎。
-
-例如：
-
-```text
-Client
-   |
-   v
-Provider A
-   |
-   | 已输出部分 Token
-   v
-Gateway
-   |
-   X Provider A 断开
-```
-
-此时不能简单：
-
-```text
-重新请求 Provider B
-```
-
-否则可能导致：
-
-```text
-重复输出
-重复计费
-上下文不一致
-结果变化
-```
-
-因此：
-
-> **Retry Policy 必须区分 Non-Streaming 和 Streaming。**
-
----
-
-# 32. Non-Streaming Retry
-
-可以相对容易支持：
-
-```text
-Request
-  |
-  v
-Provider A
-  |
-  X
-  |
-  v
-Provider B
-```
-
-前提：
-
-- 请求具备幂等语义
-- 请求尚未产生可见副作用
-- Provider 支持安全重试
-
----
-
-# 33. Streaming Retry
-
-默认策略：
-
-```text
-Streaming Started
-    |
-Provider Failure
-    |
-    X
-    |
-Stop
-```
-
-而不是无条件切 Provider。
-
-后续可设计高级能力：
-
-```text
-Replay
-Checkpoint
-Request ID
-Provider Resume
-```
-
-但第一阶段不建议复杂化。
-
----
-
-# 34. Middleware Pipeline
-
-建议 Gateway Middleware：
-
-```text
-Connection
-    |
-    v
-Protocol
-    |
-    v
-Request ID
-    |
-    v
-Authentication
-    |
-    v
-Authorization
-    |
-    v
-Rate Limit
-    |
-    v
-Quota
-    |
-    v
-Routing
-    |
-    v
-Usage Inspect
-    |
-    v
-Forward
-```
-
-Response：
-
-```text
-Provider
-    |
-    v
-Response Inspect
-    |
-    v
-Usage Accumulate
-    |
-    v
-Forward Client
-    |
-    v
-Usage Event
-```
-
----
-
-# 35. Gateway 尽量无状态
-
-Gateway 可以拥有连接级状态：
-
-```text
-HTTP Connection
-WebSocket Connection
-gRPC Stream
-Request Context
-Stream Buffer
-Temporary Usage State
-```
-
-但是不能把关键业务状态保存在本地。
-
-不应该依赖：
-
-```text
-Local DB
-Local User Balance
-Local Billing State
-Local API Key State
-```
-
-应该放：
-
-```text
-Redis
-MySQL
-Message Queue
-Business Service
-```
-
----
-
-# 36. Gateway Configuration
-
-Gateway 需要本地缓存配置。
-
-例如：
-
-```text
-Provider
-Model
-Route
-Pricing
-Gateway Node
-Rate Limit
-Quota
-```
-
-推荐：
-
-```text
-Control Plane
-    |
-    v
-Config Service
-    |
-    v
-Config Distribution
-    |
-    +----> Gateway #1
-    +----> Gateway #2
-    +----> Gateway #N
-```
-
-Gateway 本地应该拥有：
-
-```text
-Read-Only Config Cache
-```
-
-这样绝大多数请求不需要实时访问 Config Service。
-
----
-
-# 37. 配置更新
-
-不要每一个请求都：
-
-```text
-Gateway
-   |
-   v
-Config Service
-   |
-   v
-Database
-```
-
-而应该：
-
-```text
-Config Service
-    |
-    v
-Versioned Config
-    |
-    v
-Gateway Cache
-```
-
-例如：
-
-```text
-config_version = 125
-```
-
-Gateway：
-
-```text
-local_config_version = 125
-```
-
-更新时：
-
-```text
-126
-127
-128
-```
-
-逐步同步。
-
----
-
-# 38. Gateway Node 管理
-
-每个 Gateway Node 应该有：
-
-```text
-NodeID
-Region
-Address
-Protocol
-Version
-Capacity
-Status
-```
-
-示例：
-
-```json
-{
-  "id": "gw-ca-01",
-  "region": "ca",
-  "endpoint": "https://gw-ca-01.example.com",
-  "status": "active",
-  "version": "1.0.0",
-  "capacity": 100
-}
-```
-
-状态：
-
-```text
-active
-draining
-maintenance
-disabled
-```
-
----
-
-# 39. Gateway Drain
-
-Gateway 节点下线的时候：
-
-```text
-active
-   |
-   v
-draining
-   |
-   +---- stop accepting new connection
-   |
-   +---- wait existing stream
-   |
-   v
-shutdown
-```
-
-对于 AI Streaming，这非常重要。
-
-不能直接：
-
-```text
-kill -9
-```
-
-否则大量请求中断。
-
----
-
-# 40. Client Gateway Selection
-
-客户端应该缓存 Gateway Node List。
-
-推荐：
-
-```text
-User API
-    |
-    v
-Gateway Nodes
-    |
-    v
-Client Cache
-    |
-    +---- Region Selection
-    +---- Health
-    +---- Latency
-    +---- Failover
-```
-
-客户端请求：
-
-```text
-GW-1
-```
-
-失败：
-
-```text
-GW-2
-```
-
-失败：
-
-```text
-GW-3
-```
-
----
-
-# 41. Public Plane 和 Internal Plane
-
-推荐网络边界：
-
-```text
-                    Internet
-                       |
-         +-------------+-------------+
-         |             |             |
-       Gateway       User API      Admin API
-         |             |             |
-         +-------------+-------------+
-                       |
-                 Internal Network
-                       |
-         +-------------+-------------+
-         |             |             |
-      Auth Service Billing Service Quota
-                       |
-                    Kratos
-                       |
-             +---------+---------+
-             |                   |
-           Redis                MySQL
-```
-
-Business Service 不应该暴露不必要的 Public Endpoint。
-
----
-
-# 42. Internal Service Discovery
-
-Business Plane 使用：
-
-```text
-Kratos
-+
-Etcd / Consul
-```
-
-例如：
-
-```text
-billing-service
-```
-
-实例：
-
-```text
-billing-01
-billing-02
-billing-03
-```
-
-Gateway：
-
-```text
-Gateway
-    |
-    | gRPC
-    v
-billing-service
-    |
-    +---- billing-01
-    +---- billing-02
-    +---- billing-03
-```
-
-这里使用 Kratos 的 Service Discovery + Load Balancing 非常合适。
-
----
-
-# 43. 两种不同的负载均衡
-
-系统存在两类完全不同的 LB。
-
-## Client -> Gateway
-
-由：
-
-```text
-Client
-```
-
-负责节点选择。
-
-```text
-Client
-  |
-  +---- GW-1
-  +---- GW-2
-  +---- GW-3
-```
-
----
-
-## Gateway -> Provider
-
-由：
-
-```text
-Gateway Router
-```
-
-负责。
-
-```text
-Gateway
-   |
-   +---- Provider A
-   +---- Provider B
-   +---- Provider C
-```
-
----
-
-## Gateway -> Internal Service
-
-由：
-
-```text
-Kratos
-```
-
-负责。
-
-```text
-Gateway
-   |
-   v
-billing-service
-   |
-   +---- billing-1
-   +---- billing-2
-   +---- billing-3
-```
-
-三种 LB 不应该混为一谈。
-
----
-
-# 44. Gateway 和 Business Service 的职责边界
-
-## Gateway
-
-负责：
-
-```text
-协议
-连接
-Streaming
-转发
-路由
-Provider
-Usage Inspection
-Rate Limit
-```
-
-## Business Service
-
-负责：
-
-```text
-用户
-账户
-API Key
-余额
-Quota
-Pricing
-Billing
-Provider Config
-Model Config
-权限
-```
-
----
-
-# 45. 不允许 Gateway 直接修改 Billing 核心数据
-
-Gateway 可以：
-
-```text
-Generate Usage Event
-```
-
-但是不要：
-
-```text
-Gateway
-    |
-    v
-UPDATE balance
-```
-
-应该：
-
-```text
-Gateway
-   |
-   v
-Usage Event
-   |
-   v
-Billing
-   |
-   v
-Transaction
-```
-
-这样业务一致性更加容易维护。
-
----
-
-# 46. Billing 数据流
-
-```text
-Client
-   |
-   v
-Gateway
-   |
-   v
-Provider
-   |
-   v
-Gateway
-   |
-   +------> Client
-   |
-   +------> Usage Parser
-                |
-                v
-         UsageAccumulator
-                |
-                v
-            UsageEvent
-                |
-                v
-              MQ
-                |
-                v
-         Billing Service
-                |
-        +-------+-------+
-        |               |
-        v               v
-      Redis           MySQL
-```
-
----
-
-# 47. 可观测性
-
-Gateway 必须具备：
-
-```text
-Metrics
-Logs
-Tracing
-```
-
-重点指标：
-
-```text
-Request Count
-Request Latency
-TTFT
-Streaming Duration
-Token Count
-Input Tokens
-Output Tokens
-Provider Latency
-Provider Error
-HTTP Error
-Rate Limit
-Retry Count
-Failover Count
-Concurrent Connections
-Concurrent Streams
-```
-
----
-
-# 48. AI 专用 Metrics
-
-建议增加：
-
-```text
-ai_request_total
-ai_request_duration
-ai_ttft
-ai_stream_duration
-ai_input_tokens
-ai_output_tokens
-ai_cached_tokens
-ai_reasoning_tokens
-ai_provider_errors
-ai_provider_failovers
-ai_usage_events
-ai_billing_events
-```
-
-标签建议包括：
-
-```text
-provider
-model
-region
-protocol
-status
-```
-
-注意避免把高基数数据，例如：
-
-```text
-user_id
-request_id
-api_key
-```
-
-直接作为 Prometheus 高频 Label。
-
----
-
-# 49. Request ID
-
-整个链路必须拥有统一 Request ID。
-
-例如：
-
-```text
-Request ID:
-req_01JXXXXXXXX
-```
-
-贯穿：
-
-```text
-Client
-  |
-  v
-Gateway
-  |
-  v
-Provider
-  |
-  v
-Usage Event
-  |
-  v
-Billing
-```
-
-日志：
-
-```text
-request_id
-gateway_id
-provider
-model
-user_id
-api_key_id
-```
-
----
-
-# 50. Trace
-
-建议：
-
-```text
-Client
-   |
-   v
-Gateway
-   |
-   +---- Auth
-   |
-   +---- Routing
-   |
-   +---- Provider
-   |
-   +---- Billing Event
-```
-
-Trace：
-
-```text
-Trace
- ├── Gateway Receive
- ├── Auth
- ├── Routing
- ├── Provider Request
- ├── Provider Response
- ├── Usage Parse
- └── Usage Publish
-```
-
----
-
-# 51. 安全
-
-Gateway 至少需要：
-
-```text
-TLS
-API Key
-Authentication
-Authorization
-Rate Limit
-Request Size Limit
-Timeout
-Connection Limit
-```
-
-API Key 示例：
-
-```text
-Authorization: Bearer xxx
-```
-
-或者：
-
-```text
-x-api-key: xxx
-```
-
-Gateway 验证：
-
-```text
-API Key
-   |
-   v
-Auth Service
-   |
-   v
-User / Tenant
-```
-
-验证结果建议短时间缓存。
-
----
-
-# 52. Rate Limit
-
-Rate Limit 可以按：
-
-```text
-User
-Tenant
-API Key
-Provider
-Model
-IP
-Gateway
-```
-
-划分。
-
-例如：
-
-```text
-100 req/s
-100 concurrent streams
-1M tokens/min
-```
-
-对于 AI 服务，Token Rate Limit 往往比单纯 Request Rate Limit 更有价值。
-
----
-
-# 53. Concurrency Limit
-
-必须支持：
-
-```text
-Max Concurrent Requests
-Max Concurrent Streams
-Max Provider Connections
-```
-
-例如：
-
-```text
-Tenant A
-    |
-    +--- max concurrent = 50
-```
-
-如果：
-
-```text
-current = 50
-```
-
-新请求：
-
-```text
-429
-```
-
-或者进入排队。
-
----
-
-# 54. Timeout 模型
-
-至少分开：
-
-```text
-Connect Timeout
-Request Timeout
-Response Header Timeout
-Idle Timeout
-Stream Timeout
-Provider Timeout
-```
-
-Streaming 特别注意：
-
-```text
-Request Timeout
-```
-
-不能简单设置成短时间，否则长时间生成会被误杀。
-
-应该根据：
-
-```text
-TTFT
-Idle Timeout
-Maximum Stream Duration
-```
-
-分别控制。
-
----
-
-# 55. Connection Pool
-
-每种协议都需要不同的连接管理策略。
-
-HTTP：
-
-```text
-Connection Reuse
-KeepAlive
-HTTP/2 Multiplex
-```
-
-WebSocket：
-
-```text
-One connection
-One long-lived session
-```
-
-gRPC：
-
-```text
-HTTP/2 Multiplexing
-Stream Management
-```
-
-Gateway 不应该使用统一的 Connection Pool 抽象强行覆盖所有协议。
-
-应该：
-
-```text
-HTTP Connection Pool
-WebSocket Connection Runtime
-gRPC Connection Pool
-```
-
-分别实现，再由 Proxy Runtime 统一管理生命周期。
-
----
-
-# 56. Go 技术栈建议
-
-Gateway 第一阶段建议：
-
-```text
-Go
-```
-
-基础设施优先使用：
-
-```text
-net/http
-context
-io
-sync
-atomic
-net
-```
-
-HTTP：
-
-```text
-net/http
-```
-
-HTTP Proxy：
-
-```text
-自研 Forwarder
-```
-
-而不是完全依赖通用 API Gateway。
-
-gRPC：
-
-```text
-grpc-go
-```
-
-WebSocket：
-
-选择成熟的 Go WebSocket 库。
-
-MQ：
-
-根据基础设施选择：
-
-```text
-Kafka
-NATS
-RabbitMQ
-```
-
-配置：
-
-```text
-Etcd
-Config Service
-```
-
-Business Plane：
-
-```text
-Kratos
-```
-
----
-
-# 57. Gateway 不应该依赖 Kratos Runtime
-
-Gateway 不应该：
-
-```text
-import Kratos HTTP Server
-import Kratos Transport
-import Kratos Service Definition
-```
-
-如果需要：
-
-```text
-Gateway -> Billing
-Gateway -> Auth
-Gateway -> Quota
-```
-
-只在 Client 侧使用必要的：
-
-```text
-grpc-go
-```
-
-或者项目内部已经定义好的 RPC Client。
-
-Kratos 主要存在于 Business Service 内部。
-
----
-
-# 58. 推荐项目结构
-
-建议整个项目：
-
-```text
-ai-platform/
-|
-+-- gateway/
-|   |
-|   +-- cmd/
-|   |
-|   +-- internal/
-|       |
-|       +-- runtime/
-|       +-- transport/
-|       +-- proxy/
-|       +-- protocol/
-|       +-- routing/
-|       +-- upstream/
-|       +-- middleware/
-|       +-- usage/
-|       +-- config/
-|       +-- health/
-|       +-- metrics/
-|       +-- tracing/
-|
-+-- user-api/
-|
-+-- admin-api/
-|
-+-- services/
-|   |
-|   +-- auth-service/
-|   +-- billing-service/
-|   +-- quota-service/
-|   +-- provider-service/
-|   +-- model-service/
-|   +-- config-service/
-|
-+-- proto/
-|
-+-- docs/
-|
-+-- deploy/
-|
-+-- scripts/
-|
-+-- AGENTS.md
-```
-
----
-
-# 59. Gateway 目录结构
-
-建议：
-
-```text
-gateway/
-|
-+-- cmd/
-|   +-- gateway/
-|
-+-- internal/
-|
-|   +-- runtime/
-|   |   +-- runtime.go
-|   |   +-- lifecycle.go
-|   |   +-- shutdown.go
-|   |
-|   +-- transport/
-|   |   +-- http.go
-|   |   +-- http2.go
-|   |   +-- websocket.go
-|   |   +-- grpc.go
-|   |
-|   +-- proxy/
-|   |   +-- proxy.go
-|   |   +-- request.go
-|   |   +-- response.go
-|   |   +-- stream.go
-|   |   +-- lifecycle.go
-|   |
-|   +-- protocol/
-|   |   +-- registry.go
-|   |   +-- detector.go
-|   |   |
-|   |   +-- http/
-|   |       +-- openai/
-|   |       +-- anthropic/
-|   |       +-- gemini/
-|   |       +-- custom/
-|   |   |
-|   |   +-- websocket/
-|   |   |
-|   |   +-- grpc/
-|   |
-|   +-- routing/
-|   |   +-- router.go
-|   |   +-- matcher.go
-|   |   +-- balancer.go
-|   |   +-- failover.go
-|   |   +-- policy.go
-|   |
-|   +-- upstream/
-|   |   +-- pool.go
-|   |   +-- endpoint.go
-|   |   +-- health.go
-|   |   +-- breaker.go
-|   |
-|   +-- middleware/
-|   |   +-- auth.go
-|   |   +-- rate_limit.go
-|   |   +-- quota.go
-|   |   +-- request_id.go
-|   |
-|   +-- usage/
-|   |   +-- accumulator.go
-|   |   +-- event.go
-|   |   +-- publisher.go
-|   |
-|   +-- config/
-|   |   +-- watcher.go
-|   |   +-- cache.go
-|   |
-|   +-- metrics/
-|   |
-|   +-- tracing/
-|   |
-|   +-- health/
-|
-+-- pkg/
-    +-- model/
-    +-- protocol/
-    +-- usage/
-```
-
----
-
-# 60. Transport 层职责
-
-Transport 只负责：
-
-```text
-Accept Connection
-Parse Protocol
-Create Context
-Manage Lifecycle
-```
-
-不要让 Transport 决定：
-
-```text
-Provider
-Billing
-Pricing
-```
-
----
-
-# 61. Proxy 层职责
-
-Proxy 负责：
-
-```text
-Request Forwarding
-Response Forwarding
-Stream Copy
-Connection Lifecycle
-Backpressure
-Cancellation
-Timeout
-```
-
-它不知道：
-
-```text
-Token 多少钱
-用户有多少余额
-Provider 是什么业务
-```
-
----
-
-# 62. Protocol 层职责
-
-Protocol 负责：
-
-```text
-Parse Request
-Parse Response
-Detect Streaming
-Extract Model
-Extract Usage
-Extract Finish Status
-```
-
-它不负责：
-
-```text
-Route
-Billing
-Database
-Provider Selection
-```
-
----
-
-# 63. Routing 层职责
-
-Routing：
-
-```text
-Select Provider
-Select Endpoint
-Load Balance
-Health
-Failover
-```
-
-输入：
-
-```text
-RouteRequest
-```
-
-输出：
-
-```text
-RouteTarget
-```
-
----
-
-# 64. Usage 层职责
-
-Usage：
-
-```text
-Receive Parsed Usage
-Accumulate
-Reconcile
-Generate UsageEvent
-```
-
-不直接负责：
-
-```text
-Billing Transaction
-```
-
----
-
-# 65. Billing Service
-
-Billing Service：
-
-```text
-UsageEvent
-   |
-   v
-Billing
-   |
-   +--- Pricing
-   |
-   +--- Balance
-   |
-   +--- Quota
-   |
-   +--- Invoice
-   |
-   +--- Ledger
-```
-
----
-
-# 66. Provider Service
-
-Provider Service 负责配置：
-
-```text
-Provider
-Endpoint
-Credential
-Model
-Region
-Weight
-Capability
-Status
-```
-
-Gateway 只读取配置。
-
-不要让 Gateway 直接修改 Provider 数据。
-
----
-
-# 67. Model Service
-
-Model Service：
-
-```text
-Model
-Provider
-Capability
-Protocol
-Pricing
-Context Limit
-Input Token Price
-Output Token Price
-```
-
-例如：
-
-```text
-model-x
- |
- +--- provider-a
- +--- provider-b
- +--- provider-c
-```
-
----
-
-# 68. Pricing
-
-价格不要写死在 Gateway。
-
-应该由 Control Plane 管理：
-
-```text
-Model Pricing
-Provider Pricing
-Tenant Pricing
-User Pricing
-```
-
-例如：
-
-```text
-model
-provider
-currency
-input_price
-output_price
-cached_input_price
-reasoning_price
-```
-
-Gateway 只缓存必要的计费配置。
-
----
+- 订阅有效期为 30 天，时间从用户购买订阅时开始计算。
+- 用户第一次产生扣费的请求，启动当前 7 天额度周期和当前 5 小时限制周期。
+- 主额度每 7 天刷新一次，每个 7 天周期内可使用的额度有限。
+- 额外设置一个 5 小时用量上限，限制用户在该窗口内的消耗。
 
-# 69. API Key
+5 小时限制不提供独立的一份可消费额度。用户的调用仍然消耗主额度，同时计入短期窗口的用量。
 
-API Key 存在于 Business Plane。
+同一次使用需要同时满足主额度约束与短期用量上限。短期窗口限制的是主额度在较短时间内可以消耗多少。
 
-Gateway：
+周期计算以记录的当前周期开始时间为依据，并封装为方法：获取订阅时根据当前时间自动推算当前周期；发生使用时自动更新当前周期状态，再处理额度和短期用量限制。
 
-```text
-API Key
-   |
-   v
-Auth
-   |
-   v
-Identity
-```
-
-Gateway 不应该自行维护完整用户数据库。
-
-可以做本地：
-
-```text
-short TTL cache
-```
-
-提高性能。
-
----
-
-# 70. Cache
-
-Gateway 适合缓存：
-
-```text
-Provider Config
-Model Config
-Route Config
-Auth Result
-Quota Snapshot
-Gateway Node Config
-Pricing Config
-```
-
-但缓存必须：
-
-```text
-Versioned
-Expirable
-Refreshable
-```
-
----
-
-# 71. 故障处理原则
-
-系统要区分：
-
-```text
-Client Error
-Provider Error
-Gateway Error
-Business Error
-```
-
-例如：
-
-```text
-401
-403
-429
-408
-500
-502
-503
-504
-```
-
-不能所有错误都转成：
-
-```text
-500
-```
-
-否则客户端无法正确处理。
-
----
-
-# 72. Provider Error
-
-Provider：
-
-```text
-429
-500
-502
-503
-504
-timeout
-connection reset
-```
-
-Gateway 应根据错误类型判断：
-
-```text
-Retryable
-Non-Retryable
-Failover
-```
-
----
-
-# 73. Streaming Error
-
-Streaming 已经开始之后：
-
-```text
-HTTP headers 已发送
-部分数据已经输出
-```
-
-此时无法重新修改 HTTP Status Code。
-
-所以：
-
-> **Streaming 的错误处理必须通过协议自身的错误语义表达。**
-
-不能依赖：
-
-```text
-HTTP 500
-```
-
-来表示所有 Streaming 错误。
-
----
-
-# 74. API Gateway 的可扩展性
-
-以后增加 Provider：
-
-```text
-provider/
-    openai/
-    anthropic/
-    gemini/
-    xxxxx/
-```
-
-主要增加：
+## 5. 用户与 API Key 的使用限制
 
-```text
-Protocol Inspector
-Usage Parser
-Provider Config
-Routing Policy
-```
-
-而不应该修改：
-
-```text
-Proxy Runtime
-Billing
-Core Router
-Connection Runtime
-```
-
----
-
-# 75. 新增协议
+### 5.1 用户并发限制
 
-以后新增：
+用户只有一个并发上限。其默认值由管理端配置，用户注册时按该默认值赋值。后续修改默认值，不影响已注册用户的并发上限。
 
-```text
-Realtime Protocol
-New WebSocket Protocol
-Custom HTTP Protocol
-New gRPC API
-```
+管理员可以单独调整某个已注册用户的并发上限。
 
-应该做到：
-
-```text
-protocol/new-protocol/
-```
+### 5.2 API Key 的配置与消耗顺序
 
-即可。
+用户创建 API Key 时，可以为该 Key 配置用户分组和已购买订阅的消耗顺序。
 
-核心 Runtime 不应该变化。
+用户还可以为 API Key 配置有效期、IP 限制和额度限制。
 
----
+启用 IP 限制时采用白名单模式，只允许白名单中的 IP 访问。
 
-# 76. Design Principle：解析不等于转换
+API Key 的限制是请求的第一道限制。请求首先检查 API Key 的有效期、IP 限制和额度限制，全部通过后才进入用户分组或订阅的可用性判断与来源路由。任一 API Key 限制未通过时，直接拒绝请求。
 
-这是本项目非常重要的一条原则。
+API Key 的额度限制按当前实际生效的用户分组或订阅的计费类型执行：余额计费按余额消耗计算，次数计费按次数消耗计算。切换用户分组或订阅时，刷新 API Key 的额度限制，并按新生效项的计费类型执行。
 
-允许：
+消耗顺序示例：
 
 ```text
-Parse
-Inspect
-Measure
-Route
+订阅 1 → 订阅 2 → 用户分组 A
 ```
 
-不要求：
+平台按该 API Key 配置的顺序使用这些订阅或用户分组。
 
-```text
-Transform
-Convert
-Normalize
-```
+如果当前顺序项不提供请求的模型，则跳过该项，继续检查下一项。
 
-例如：
+如果当前顺序项提供请求模型但不满足可调用额度条件，也跳过该项，继续检查下一项：
 
-```text
-OpenAI Request
-    |
-    +---- Inspect
-    |
-    +---- Forward Original Request
-```
+- 用户分组要求钱包余额大于或等于管理端配置的预扣值。
+- 订阅要求订阅额度大于 0。
 
-而不是：
+如果用户在当前分组或订阅中的总并发或模型并发达到上限，则直接返回符合 OpenAI API 规范的 HTTP 429 错误，不继续尝试 API Key 消耗顺序中的下一项。
 
-```text
-OpenAI Request
-    |
-    v
-Unified Request
-    |
-    v
-Provider Request
-```
+如果 API Key 中的所有用户分组和订阅都被跳过，则返回符合 OpenAI API 规范的服务暂不可用错误。
 
----
+这一顺序作用于用户分组和订阅之间。选定用户分组或订阅后，其绑定管理组之间没有优先级或消费顺序。
 
-# 77. Design Principle：Forwarding 优先
+## 6. 具体来源路由
 
-Proxy 的核心职责是：
+### 6.1 展开来源后直接选择
 
-```text
-Fast Forward
-```
+用户分组或订阅绑定的所有管理组，其下的具体来源直接展开为候选来源池。
 
-而不是：
+请求路由直接在具体来源中通过算法选出最终的 API 来源或账号来源，不先选择某个管理组，再在组内选择来源。
 
 ```text
-Heavy Processing
+当前用户分组或订阅
+        ↓
+其绑定管理组下的全部具体来源
+        ↓
+支持请求模型的候选来源
+        ↓
+来源选择算法
+        ↓
+最终 API 来源或账号来源
 ```
 
-所以解析系统必须避免：
+来源选择由供给调度服务完成，采用“候选过滤 → 协议关联／粘性优先 → 综合评分 → Top-K 内加权选择 → 原子申请并发”的固定流程。不同类型的来源共同参与，不增加管理组路由层。
 
-```text
-Full Body Buffer
-```
+| 阶段 | 决策规则 | 结果 |
+| --- | --- | --- |
+| 候选过滤 | 来源属于当前产品来源池，支持目标模型及请求协议；来源正常、模型未暂停；排除本请求已失败的来源。 | 可参与本次分配的候选集合。 |
+| 关联处理 | 按第 6.6 节处理响应、会话或任务的来源关联，以及可选粘性偏好。 | 确定关联来源，或进入普通选择。 |
+| 普通评分 | 综合来源权重、来源总并发负载、目标模型并发负载和该模型延迟。权重高、剩余容量多、延迟低的来源获得更高倾向；状态作为过滤条件，不靠评分抵消不可用状态。 | 候选得分。 |
+| 加权选择 | 选取得分最高的前 K 个候选，在其中按权重抽取，不始终选择最高分来源。 | 本批候选的尝试顺序。 |
+| 分配容量 | 同时检查并占用来源总并发和目标模型并发；只有原子申请成功才返回来源。 | 具体来源、本次调用配置和占用凭据。 |
 
-优先使用：
+Top-K 内的选择权重采用以下规则；每次抽取后移除已抽候选，形成不重复的分配顺序。该决策参考 sub2api 的评分与加权选择逻辑，不沿用其实现结构。[^sub2api-scheduling]
 
 ```text
-Streaming Parse
-Incremental Decode
-Zero/Low Copy
-Bounded Buffer
+selection_weight(i) = score(i) - min(score in this Top-K batch) + 1
+P(i) = selection_weight(i) / sum(selection_weight in remaining candidates)
 ```
-
----
 
-# 78. Design Principle：Data Plane 尽量不阻塞
+评分使用的不同量纲需要归一化；K、评分系数和延迟统计参数属于调度实现参数，不另设多套业务选源模式。尚无延迟样本的来源使用统一初始基准，不视为零延迟来源。
 
-不应该：
+评分时看到的负载不是容量承诺。并发申请失败时继续选择其他候选；当前 Top-K 已不可分配而候选池仍有来源时，从剩余候选继续选择，不能把 Top-K 当作整个来源池。未取得容量、未调用上游的候选检查不计入来源执行重试次数。
 
-```text
-Request
-  |
-  v
-DB
-  |
-  v
-Billing
-  |
-  v
-Provider
-```
+### 6.2 来源失败时的重试
 
-应该：
+用户分组或订阅本身可用，但具体来源调用发生可重试失败时，在当前产品已展开的来源池中选择其他可用来源。单个来源失败不代表产品不可用，不切换到 API Key 消耗顺序中的下一项。
 
-```text
-Request
-  |
-  +---- Auth Cache
-  |
-  +---- Route Cache
-  |
-  v
-Provider
-```
+重试采用本次完整请求重发，不尝试跨来源拼接已交付的生成内容。执行器保存可重放的本次输入，每次尝试仅应用当前来源的鉴权和模型映射；保留请求本身的历史响应、会话、工具调用等标准语义。协议要求的来源关联继续生效，不能为换源删除这些关联。
 
-然后异步：
+是否重试由“错误是否可重试、输出是否可安全重放、协议关联是否允许、次数和时长是否有剩余”共同决定。
 
-```text
-Usage
-  |
-  v
-MQ
-  |
-  v
-Business Service
-```
+| 当前情况 | 处理 |
+| --- | --- |
+| 请求参数错误、权限或使用限制未通过 | 返回相应协议错误，不通过换来源规避限制。 |
+| 来源发生可重试失败，尚未交付不可撤销的输出 | 释放该次来源占用，上报故障，再选择其他可用来源完整重发。 |
+| 已发送非内容事件 | 仅当协议实现能确认重新执行不破坏响应标识、事件顺序及客户端状态时允许重试；不能仅凭“尚无文本 Token”判断安全。 |
+| 已交付有效生成内容或其他不可安全重放的事件 | 结束本次调用，按当前协议报告失败，不拼接另一来源的重新生成结果。 |
+| 已成功，仅结算通信失败 | 重新提交原结算，不重试上游调用。 |
 
----
+重试的输出边界参考 sub2api 与 codex2api 对“已向客户端提交的输出”和“仍可丢弃的本次尝试输出”的区分。初版不为透明重试而缓存整个生成结果，也不引入自动续写或内容拼接机制。[^sub2api-retry][^codex2api-retry]
 
-# 79. Design Principle：Control Plane 不进入高频数据路径
+最大重试次数由管理端统一配置，按单个请求累计；全部尝试共用本次预扣、计费依据和请求截止时间。当前来源池没有可调用来源时，返回符合 OpenAI API 规范的服务暂不可用错误，不因尚有重试次数而继续空转。流式响应已经开始时，通过相应协议的流内错误或终止方式报告，不能重新发送 HTTP 响应头。
 
-例如：
+最终失败退回全部预扣；最终成功只按成功结果计费，失败尝试的消耗不计入用户费用。
 
-```text
-Provider Config
-```
+### 6.3 来源总并发与模型并发
 
-应该提前：
+每个来源配置总并发上限，来源中的模型也可以独立配置并发上限。
 
-```text
-Control Plane
-    |
-    v
-Gateway Local Cache
-```
+模型并发占用来源的总并发。一次模型调用同时占用该来源的总并发，以及该来源对应模型的并发容量。
 
-而不是：
+### 6.4 模型故障与来源整体故障
 
-```text
-Every Request
-    |
-    v
-Control Plane
-```
+通常，模型调用失败只临时暂停当前来源的该模型调用。该来源的其他模型继续保持各自的可用状态。
 
----
+只有来源整体不可用的情况才影响整个来源，例如来源欠费或账号失效。此时直接将来源状态设为“异常”，由管理员手动恢复。
 
-# 80. Gateway 多实例
+因此，需要分别表达：
 
-部署：
+- 来源整体是否可用。
+- 某个来源下的具体模型是否可用或处于临时暂停状态。
 
-```text
-Gateway #1
-Gateway #2
-Gateway #3
-Gateway #N
-```
+### 6.5 临时暂停后的恢复
 
-每个节点都拥有：
+模型临时暂停的时长由管理端配置。暂停时间结束后，直接恢复可用状态，无需再次探测。
 
 ```text
-同一份配置
-同一套 Provider Pool
-同一套 Routing Policy
+来源中的某模型调用失败
+        ↓
+临时暂停该来源的该模型
+        ↓
+暂停时间结束
+        ↓
+直接恢复可用状态
 ```
 
-但连接状态只存在于本节点。
+### 6.6 协议关联与粘性路由
 
----
+普通 HTTP 请求的粘性优先选源由开关控制；Responses WebSocket 固定启用，不提供关闭配置。协议实现从标准字段识别关联，不增加平台专用的会话字段或必填请求头。
 
-# 81. Gateway 水平扩展
+| 协议／操作 | 来源关联依据 | 路由行为 |
+| --- | --- | --- |
+| Responses：响应续接 | `previous_response_id` | 查找该响应的原来源；本次返回新 `response.id` 后，记录新响应与实际来源的关联。 |
+| Responses：会话对象 | `conversation` 中的会话标识 | 访问能够处理该会话的来源，不以缓存键替代会话关联。 |
+| Responses WebSocket | 当前连接的来源关联，以及请求携带的标准响应引用 | 优先复用来源和可用的上游连接；每次生成仍独立申请并发。 |
+| Chat Completions | 客户端提供的 `prompt_cache_key` | 开启粘性时可用于缓存亲和；未提供时正常选源，不杜撰标准会话 ID。 |
+| 视频等资源后续操作 | 返回的任务／资源 ID，如 `video_id` | 根据资源关联访问原来源，不重新随机选择。 |
+| 没有状态引用的独立操作 | 无 | 按普通算法选择来源。 |
 
-扩容：
+Responses 的历史响应和会话引用属于标准上下文语义；Chat 的 `prompt_cache_key` 属于缓存优化标识，不是通用的会话续接字段。[^openai-state][^openai-chat]
 
-```text
-GW-01
-GW-02
-GW-03
-```
+来源关联分清两种含义：缓存亲和等“优先项”未命中时可以普通选源；已有响应、会话或任务的访问则必须由能处理该引用的来源完成。关闭粘性优化不关闭资源关联，来源不可用也不能擅自去掉引用、伪造历史或将续接变成独立请求。
 
-变为：
+供给调度管理资源标识与来源的关联，按已认证主体的权限范围查询，并继续检查当前产品来源池、模型、协议及状态。标识本身不是授权凭据。代理管理本实例中的连接复用；共享来源关联不意味着其他实例能接管原有 WS 连接。关联不占用模型调用并发。
 
-```text
-GW-01
-GW-02
-GW-03
-GW-04
-GW-05
-GW-06
-```
+## 7. 营销范围
 
-不要求修改 Business Service。
+目前确认的营销功能包括：
 
-User API 返回新的 Gateway Node。
+- 套餐定价。
+- 推广返佣。
 
----
+余额充值、充值套餐和充值优惠券暂不处理。
 
-# 82. Gateway Node Discovery
+当前没有分销需求。
 
-推荐：
+### 7.1 推广返佣
 
-```text
-Admin API
-   |
-   v
-Gateway Registry
-   |
-   v
-Gateway Node List
-```
+用户注册时可以选填邀请码，以此绑定邀请人。绑定后邀请关系固定，不允许更换邀请人。
 
-或者：
+推广返佣支持两种方式：
 
-```text
-Config Service
-   |
-   v
-Gateway Registry
-```
+- 注册返佣：受邀用户通过邀请完成注册后产生返佣，返佣金额由管理员在后台统一配置。
+- 充值返佣：受邀用户充值后按比例返佣。这里的“消费”指充值。
 
-User API 读取：
+注册返佣单独配置启用状态和返佣金额，充值返佣单独配置启用状态和返佣比例。两套配置完全独立、互不影响，可以同时启用。
 
-```text
-active gateway nodes
-```
+两种返佣产生的金额均直接计入邀请人的钱包余额。
 
-然后返回给客户端。
+## 8. 调用明细
 
----
+用户端支持查看每次 API 调用的明细记录，具体展示内容留待后续讨论。
 
-# 83. Gateway Registration
+## 9. 外围业务
 
-Gateway 启动：
+### 9.1 用户注册
 
-```text
-Gateway
-   |
-   v
-Register
-   |
-   v
-Gateway Registry
-```
+目前仅支持邮箱注册，注册时通过邮箱验证码完成验证。邀请码为可选项。
 
-定期：
+### 9.2 用户登录
 
-```text
-Heartbeat
-```
+目前仅支持使用邮箱和密码登录。
 
-退出：
+### 9.3 密码重置与邮箱换绑
 
-```text
-Draining
-   |
-   v
-Deregister
-```
+用户可以通过邮箱验证码重置密码。
 
----
+用户可以换绑邮箱，换绑时需要验证密码和新邮箱验证码。
 
-# 84. Gateway Registry
+重置密码或换绑邮箱后，所有已登录设备都需要重新登录。这两种操作不会使已有 API Key 失效。
 
-推荐保存：
+### 9.4 管理端用户管理
 
-```text
-Node ID
-Endpoint
-Region
-Protocol
-Version
-Capacity
-Status
-Last Heartbeat
-```
+目前确认管理端支持以下用户管理操作：
 
----
+- 封禁用户，封禁后禁止该用户的所有活动，包括登录、使用已有会话和 API 调用。
+- 查看用户已登录会话，并支持下线会话。
+- 调整用户钱包余额，支持增加和扣减，扣减后允许余额为负数。
 
-# 85. Admin 管理 Gateway
+管理员增加或扣减余额均属于管理员调整，不计作充值，并记录在余额日志中。
 
-Admin API 可以：
+### 9.5 管理员账号与角色
 
-```text
-List Gateway
-Get Gateway
-Disable Gateway
-Drain Gateway
-Enable Gateway
-View Gateway Metrics
-```
+管理员账号与普通用户账号相互独立。管理员账号无法登录用户端，普通用户账号无法登录管理端。
 
-例如：
+管理员使用账号和密码登录管理端，暂不支持密码重置。
 
-```text
-gw-ca-01
-    status = active
+管理员账号只能由具备创建权限的管理员创建。
 
-gw-ca-02
-    status = draining
+管理员通过赋予角色获得相应的操作权限，每个管理员只能拥有一个角色。
 
-gw-ca-03
-    status = maintenance
-```
+所有管理员都不能对自己的账号执行管理操作。
 
----
+管理端所有管理操作都需要配置权限，包括管理员账号创建、角色创建和角色权限配置。管理员执行操作时，按其角色拥有的权限进行控制。
 
-# 86. 项目部署模型
+角色权限修改后，对关联该角色的管理员实时生效。
 
-推荐：
+普通角色仍有管理员使用时，不允许删除。
 
-```text
-                    Internet
-                        |
-             +----------+----------+
-             |          |          |
-             v          v          v
-           GW-01      GW-02      GW-03
-             |          |          |
-             +----------+----------+
-                        |
-                    Provider
-```
+具备相应权限的管理员可以禁用其他管理员账号、查看其登录会话并下线会话。
 
-User API：
+超级管理员角色拥有全部管理权限，角色本身不能被删除。只有超级管理员可以将该角色赋予其他管理员。
 
-```text
-User API #1
-User API #2
-```
+超级管理员账号只能由其他超级管理员管理，包括删除、禁用等操作。
 
-Admin API：
+### 9.6 管理端操作日志
 
-```text
-Admin API #1
-Admin API #2
-```
+所有需要权限的管理操作，都记录在管理端的操作日志中。
 
-Business Service：
+### 9.7 公告
 
-```text
-Billing #1
-Billing #2
-Billing #3
-```
+公告面向所有用户，通过弹窗展示。用户关闭某条公告后，在该公告再次修改前不再向该用户弹出；公告修改后，需要重新弹窗展示。
 
-全部可以独立扩容。
+多条公告同时有效时，按发布顺序依次弹出。
 
----
+公告支持直接发布和定时发布，可以设置有效时间。未设置有效时间时，公告发布后持续在线。
 
-# 87. Kubernetes 部署
+### 9.8 工单
 
-推荐：
+用户可以创建、查看和回复自己的工单；具备相应权限的管理员可以查看和回复工单。双方均可关闭或重新打开工单，沟通记录保留在原工单中。
 
-```text
-Deployment:
-    gateway
-    user-api
-    admin-api
-    auth-service
-    billing-service
-    quota-service
-```
+工单采用以下基本流转规则：
 
-Gateway：
+| 操作 | 操作后的状态 |
+| --- | --- |
+| 用户创建工单 | 待处理 |
+| 管理员回复 | 待用户回复 |
+| 用户继续回复 | 待处理 |
+| 用户或管理员关闭工单 | 已关闭 |
+| 用户或管理员重新打开工单 | 待处理 |
 
-```text
-Deployment replicas=N
-```
+关闭后的工单需要继续沟通时，重新打开原工单后继续回复。
 
-每个 Pod：
+管理员对工单的管理操作遵循管理端的权限控制和操作日志规则。
 
-```text
-one Gateway runtime
-```
+## 10. 服务架构与数据归属
 
-但 Gateway 节点的外部访问地址最好具有稳定语义。
+### 10.1 服务调用拓扑
 
-如果需要让客户端识别 Node，可以通过：
+后端由三个对外服务和四个内部服务组成，全部支持多实例部署。外部流量只经过反向代理访问用户接口、管理接口或代理服务；不另设 AI 网关服务。
 
-```text
-Gateway Registry
-```
+图中的服务节点代表逻辑服务，每个服务均可独立部署多个实例。内部同步调用使用 gRPC / Protobuf，并通过 mTLS 验证服务身份。
 
-管理实际 Endpoint。
+```mermaid
+flowchart TB
+    subgraph CLIENTS["外部客户端"]
+        USER["用户前端"]
+        ADMIN["管理前端"]
+        AI["AI 客户端"]
+    end
 
----
+    RP["反向代理"]
 
-# 88. 关于 Gateway 与 K8s Service
+    USER -->|"HTTP / JSON"| RP
+    ADMIN -->|"HTTP / JSON"| RP
+    AI <-->|"HTTP / SSE / WS"| RP
 
-Gateway 本身不一定需要通过：
+    subgraph PUBLIC["对外服务 · 各自支持多实例"]
+        U["用户接口服务"]
+        A["管理接口服务"]
+        P["代理服务"]
+    end
 
-```text
-LoadBalancer Service
-```
+    RP -->|"用户接口"| U
+    RP -->|"管理接口"| A
+    RP <-->|"标准 AI 接口"| P
 
-统一隐藏所有节点。
+    subgraph INTERNAL["内部服务 · 各自支持多实例"]
+        I["账号服务"]
+        B["商品计费服务"]
+        S["供给调度服务"]
+        O["用户运营服务"]
+    end
 
-如果客户端需要知道节点，可以：
+    U -->|"账号、会话、API Key"| I
+    U -->|"产品、订阅购买、账务查询"| B
+    U -->|"公告、工单"| O
 
-```text
-Service / Registry
-    |
-    v
-Gateway Node List
-```
+    A -->|"账号、角色、权限"| I
+    A -->|"产品、价格、额度、账务"| B
+    A -->|"来源、管理组、模型配置"| S
+    A -->|"公告、工单"| O
 
-同时可以存在：
+    P -->|"验证 API Key 与用户状态"| I
+    P -->|"准入、预扣、结算、请求并发"| B
+    P -->|"选源、来源并发、尝试结果"| S
 
-```text
-global-gateway.example.com
+    UP["上游来源<br/>官方 API / 账号反代"]
+    P <-->|"上游请求与生成结果"| UP
 ```
-
-作为方便访问的统一入口。
 
-因此可以兼容：
+AI 内容主链路：
 
 ```text
-Direct Node
-+
-Global LB
+AI 客户端 ⇄ 反向代理 ⇄ 代理服务 ⇄ 上游来源
 ```
-
-两种方式。
-
----
 
-# 89. 第一阶段 MVP
+供给调度只接收选源条件并返回来源执行信息；商品计费只接收准入条件和最终计量。对话正文与生成内容不经过这两个服务，也不经过消息队列。调用记录和管理审计使用独立于生成数据流的查询与归档路径。
 
-不建议一开始支持所有协议。
+### 10.2 数据与主要异步事件拓扑
 
-第一阶段建议：
+各服务拥有自己的业务数据写入权。PostgreSQL 集群可以共用，但数据集合、数据库账号和写入权限按服务划分；Redis 承担已明确的共享运行状态，不取代账务权威存储。
 
-```text
-HTTP/1.1
-SSE
-OpenAI-compatible API
-```
+```mermaid
+flowchart LR
+    subgraph SERVICES["业务服务"]
+        P["代理服务"]
+        I["账号服务"]
+        S["供给调度服务"]
+        B["商品计费服务"]
+        O["用户运营服务"]
+    end
 
-完成：
-
-```text
-Proxy
-Routing
-Auth
-Usage
-Billing Event
-Health
-Metrics
-```
+    subgraph STORAGE["共享存储基础设施"]
+        PG[("PostgreSQL<br/>按服务划分数据与权限")]
+        RD[("Redis<br/>共享运行状态与缓存")]
+    end
 
----
+    P -->|"执行、尝试、计量、任务关联"| PG
+    I -->|"账号、权限、Key、邀请关系"| PG
+    S -->|"来源、管理组、模型配置"| PG
+    B -->|"商品、订阅、钱包、额度、流水"| PG
+    O -->|"公告、工单、邮件任务"| PG
 
-# 90. 第二阶段
+    I -->|"会话与验证等短期数据"| RD
+    S -->|"来源并发、模型状态、来源关联"| RD
+    B -->|"用户与产品并发"| RD
 
-加入：
+    MQ["NATS JetStream"]
 
-```text
-Anthropic
-Gemini
-WebSocket
+    I -.->|"注册事件、邮件任务"| MQ
+    MQ -.->|"注册返佣事件"| B
+    MQ -.->|"邮件投递任务"| O
 ```
 
-重点完善：
+实线表示数据访问，虚线表示异步事件。图中展开注册返佣和邮件两条主要异步关系；配置通知、异步记录等同样使用 JetStream，由所属服务的后台模块处理，不新增任务服务或日志服务，也不让 AI 调用先进入队列再执行。
 
-```text
-Protocol Parser
-Streaming Parser
-Provider Routing
-Failover
-```
+### 10.3 服务发现与系统观测拓扑
 
----
+服务发现和观测属于运行基础设施，不是业务调用的中转层。管理接口汇总实例目录、运行指标和通信关系，供管理前端展示拓扑、列表及实例详情。
 
-# 91. 第三阶段
+```mermaid
+flowchart LR
+    INST["七个服务的各个实例<br/>统一启动、通信与运行时组件"]
 
-加入：
+    CONSUL["Consul<br/>服务目录、实例地址、健康状态"]
 
-```text
-gRPC
-HTTP/2
-更多 AI Protocol
-Realtime Protocol
-```
+    OBS["观测基础设施<br/>OpenTelemetry / Prometheus"]
 
-完善：
+    INFRA["反向代理 / PostgreSQL<br/>Redis / NATS JetStream"]
 
-```text
-Connection Management
-Advanced Metering
-Advanced Routing
-```
+    ADMIN["管理接口服务"]
+    UI["管理前端<br/>拓扑 / 列表 / 实例详情"]
 
----
+    INST -->|"注册与健康检查"| CONSUL
+    INST -->|"发现目标服务实例"| CONSUL
 
-# 92. 第一阶段不要做的事情
+    INST -.->|"通信关系、运行指标"| OBS
+    INFRA -.->|"基础设施状态与负载"| OBS
 
-不要一开始做：
+    ADMIN -->|"查询服务与实例目录"| CONSUL
+    ADMIN -->|"查询指标与通信关系"| OBS
 
-```text
-协议统一转换
-复杂 Service Mesh
-全自动 Provider AI Routing
-自动模型决策
-复杂分布式事务
-动态代码插件系统
+    UI -->|"查询拓扑、状态与趋势"| ADMIN
 ```
 
-优先保证：
+服务发现后，调用方直接连接目标服务实例；监控采集在启动组件、通信中间件和基础设施客户端接入。监控展示实例、资源和通信状态，不把余额不足、模型调用失败或结算成功率当成服务健康判断。
 
-```text
-Proxy 正确
-Streaming 正确
-Billing 正确
-Routing 正确
-Failover 正确
-```
+### 10.4 服务边界
 
----
+| 服务 | 负责的状态与操作 | 对其他服务的边界 | 扩容依据 |
+| --- | --- | --- | --- |
+| 用户接口 | 用户 HTTP 接入、身份上下文、参数校验与返回数据组合。 | 注册、购买、Key 管理和工单操作调用所属内部服务，不自行写账务或身份数据。 | 前端请求量、响应时间。 |
+| 管理接口 | 管理 HTTP 接入、操作权限检查、审计入口、系统监控聚合。 | 管理命令交给数据所属服务执行，入口权限检查不替代服务端资源及业务约束。 | 管理请求、查询与批量操作。 |
+| 代理 | 标准 AI 协议、请求执行、来源尝试、连接、结果与 Usage、异步任务跟踪、调用记录。 | 不决定产品扣费规则，不实现选源评分，不直接改来源占用或钱包。 | 活跃执行数、连接、带宽、协议处理开销。 |
+| 账号 | 用户与管理员、密码及邮箱验证、登录会话、角色权限、封禁、API Key 配置、用户并发上限、邀请关系。 | 提供身份和当前限制配置；实际额度与并发消耗不存入账号服务。 | 身份校验、会话读写。 |
+| 供给调度 | 来源凭据、管理组、来源模型与映射、权重、来源及模型容量、延迟、故障状态、来源关联。 | 分配来源并处理尝试结果，不转发生成内容，不扣用户费用。 | 来源申请量、并发分配、状态更新。 |
+| 商品计费 | 模型公开价格、用户分组、订阅商品及购买快照、钱包、额度、周期、短期限制、Key 额度消耗、用户与产品并发、交易与返佣流水。 | 统一完成准入和账务变更；接收实际计量，不解析上游协议。 | 预扣与结算吞吐、交易事务耗时。 |
+| 用户运营 | 公告、已读／关闭记录、工单、邮件投递和所属后台任务。 | 验证码生成与校验归账号；运营只负责投递。返佣入账归商品计费。 | 内容查询、人工交互、投递任务量。 |
 
-# 93. Gateway 核心接口建议
+代理与调度分开，使长连接数据传输和短时来源分配能够独立扩容。商品、订阅和账务合并在同一服务，使购买扣款、订阅创建和流水保存落在一个数据库事务内。
 
-核心接口应尽量小。
+### 10.5 存储归属
 
-例如：
+| 数据 | 唯一业务写入方 | 存储位置与要求 |
+| --- | --- | --- |
+| 账号、权限、Key、邀请关系 | 账号服务 | PostgreSQL；会话和验证等短期数据使用 Redis。 |
+| 来源、管理组、模型配置与凭据 | 供给调度服务 | PostgreSQL；来源凭据仅向授权的执行路径提供。 |
+| 来源占用、模型临时暂停、路由运行数据和来源关联 | 供给调度服务 | Redis 共享运行状态；持久业务配置及需要持久保存的资源关联由所属数据记录承载。 |
+| 商品、购买实例、钱包、额度、预扣、结算与流水 | 商品计费服务 | PostgreSQL 为权威存储；用户与产品并发使用 Redis。 |
+| 执行记录、尝试记录、最终结果与计量、异步任务关联 | 代理服务 | PostgreSQL；活动执行对象及客户端／上游连接保留在当前实例。 |
+| 公告、工单、邮件任务 | 用户运营服务 | PostgreSQL；后台任务经可靠消息分发。 |
+| 余额流水、调用记录、管理审计 | 各业务产生方 | 余额流水随账务事务提交；调用记录与审计使用公共消息、归档及查询基础设施，不另建日志微服务。 |
 
-```go
-type Proxy interface {
-    Serve(ctx context.Context, req *Request) error
-}
-```
+初期可共用 PostgreSQL 集群，按服务划分数据集合、数据库账号与写入权限。跨服务读取和修改业务状态通过接口完成，不以共享数据库为由跨服务写表。Redis 缓存不取代 PostgreSQL 中的钱包、额度及账务记录。
 
-Router：
+### 10.6 技术基线
 
-```go
-type Router interface {
-    Route(ctx context.Context, req *RouteRequest) (*RouteTarget, error)
-}
-```
+| 层面 | 选型 | 使用边界 |
+| --- | --- | --- |
+| 语言与服务框架 | Go、Kratos | 统一应用装配、配置、注册发现及启停；业务规则不依赖传输框架。 |
+| 对外接口 | HTTP/JSON；代理使用 `net/http` Handler | 用户与管理接口对接前端；代理直接掌握 HTTP、SSE、WS 数据流。 |
+| 内部通信 | gRPC / Protobuf | 同步鉴权、准入、调度、交易与查询；复用连接并设置短 RPC 超时。 |
+| 注册发现 | Consul | 发布服务和实例信息；客户端发现实例后直接通信。 |
+| 持久存储 | PostgreSQL | 业务数据、事务、执行结果和业务日志。 |
+| 共享状态 | Redis | 跨实例并发、短期运行数据与缓存。 |
+| 可靠消息 | NATS JetStream | 注册返佣、邮件、记录写入、配置通知及已有任务的收尾恢复。 |
+| 观测基础设施 | OpenTelemetry、Prometheus | 通信关系、运行时与基础设施指标；管理端聚合为拓扑和列表。 |
 
-Inspector：
-
-```go
-type ProtocolInspector interface {
-    InspectRequest(
-        ctx *RequestContext,
-    ) (*RequestMeta, error)
-
-    InspectResponseChunk(
-        ctx *ResponseContext,
-        chunk []byte,
-    ) (*UsageDelta, error)
-}
-```
+内部服务实例选择使用健康实例间轮询；它与第 6 章的 AI 来源选择是两种不同机制。Consul 和监控系统都不位于每段生成数据的传输路径上。
 
-Usage：
+## 11. AI 请求的服务协作
 
-```go
-type UsagePublisher interface {
-    Publish(ctx context.Context, event *UsageEvent) error
-}
-```
+### 11.1 关联对象
 
----
+| 对象 | 生命周期与不变量 |
+| --- | --- |
+| 请求编号 | 对应一次平台受理的 AI 调用。贯穿认证、准入、全部来源尝试、最终结果及结算；WS 每次生成单独创建。 |
+| 来源尝试编号 | 对应一次实际来源执行。换来源生成新编号；同一次来源分配 RPC 的重发复用原编号。 |
+| 预扣记录 | 一个请求只有一份，绑定用户、Key、实际产品、计费周期、受理时价格和倍率。重试不重新预扣或更换计费对象。 |
+| 占用凭据 | 对应请求或来源尝试取得的并发资源。仅用于准确释放和避免重复操作，不具有独立于所属执行的业务生命周期。 |
+| 上游响应／任务 ID | 保留协议标识，用于协议续接、资源查询及来源关联；不替代平台请求编号或授权检查。 |
 
-# 94. Request Context
+### 11.2 同步契约
 
-建议：
+下表定义服务间必须传递的信息和操作语义，不固定最终 RPC 方法名、字段号或 Go 类型名。可信操作者由通信上下文提供，不能以业务参数中的任意用户 ID 替代。
 
-```go
-type RequestContext struct {
-    RequestID string
+| 调用方 → 服务 | 操作 | 必要输入 | 返回结果及保证 |
+| --- | --- | --- | --- |
+| 对外入口 → 账号 | 验证身份 | token 或 API Key、入口类型、必要的访问环境。 | 已验证主体、会话／Key 标识、当前状态及所需限制配置；入口据此建立可信上下文。 |
+| 代理 → 商品计费 | 请求准入 | 请求编号、Key 标识、模型、受理时间、请求截止时间。 | 检查 Key 额度、消费顺序、产品额度及并发；返回实际产品、绑定管理组、预扣关联和请求占用凭据。重复请求编号不重复预扣。 |
+| 代理 → 供给调度 | 分配来源 | 请求与尝试编号、产品供给范围、模型、协议及传输能力、协议关联、已失败来源、截止时间。 | 在可信准入范围内选择来源，取得来源及模型容量，返回执行配置、模型映射及占用凭据。重复尝试编号不重复分配。 |
+| 代理 → 供给调度 | 结束来源尝试 | 尝试编号、占用凭据、结果、故障类别、延迟、必要的响应／任务标识。 | 释放该次容量，更新模型或来源状态，并保存本次形成的来源关联；重复结束不重复减计数。 |
+| 代理 → 商品计费 | 提交最终结果 | 请求编号、最终执行结果、成功结果的 Usage。 | 读取原预扣依据，成功多退少补或失败退回；重复提交返回同一账务结果。 |
+| 代理 → 商品计费 | 释放请求占用 | 请求编号、请求占用凭据。 | 执行结束即释放用户与产品并发；可与正常结算合并调用，但不因结算等待长期占用执行并发。 |
+| 原调用方 → 对应服务 | 查询操作结果 | 原请求／尝试／业务编号。 | 确认已执行操作的结果，处理 RPC 响应丢失，不以新编号重做原操作。 |
 
-    UserID    string
-    TenantID  string
-    APIKeyID  string
+同步 RPC 只传递身份、供给条件、执行配置和计量等必要数据。调度不接收整个对话正文，计费不接收上游流式事件，执行期间不按 Token 调用内部服务。
 
-    Protocol  string
-    Model     string
-    Provider  string
+### 11.3 正常执行时序
 
-    Stream    bool
+```mermaid
+sequenceDiagram
+    participant C as 客户端
+    participant P as 代理
+    participant I as 账号
+    participant B as 商品计费
+    participant S as 供给调度
+    participant U as 上游
 
-    StartTime time.Time
-}
+    C->>P: 标准协议请求
+    P->>I: 验证 API Key
+    I-->>P: 可信身份与当前限制
+    P->>P: 登记执行、准备输入、确定截止时间
+    P->>B: 请求准入（请求编号）
+    B-->>P: 产品、供给范围、预扣和请求占用
+    loop 首次尝试或满足重试条件的后续尝试
+        P->>S: 分配来源（尝试编号）
+        S-->>P: 来源配置、映射、来源占用
+        P->>U: 通过对应协议接口执行
+        U-->>P: 标准响应／事件、最终用量
+        P-->>C: 客户端在线时输出
+        P->>S: 结束尝试、释放容量、报告结果
+    end
+    P->>P: 保存请求最终结果与 Usage
+    P->>B: 结算本次请求并释放请求占用
+    B-->>P: 已结算或已退回预扣
+    P->>P: 完成调用记录与本地收尾
 ```
-
-注意：
 
-RequestContext 只表示一次请求，不应该保存全局业务状态。
+准入失败不执行上游。已预扣但无法分配来源时按最终失败退回；来源重试期间保持用户和产品占用，只替换来源尝试。任一步提前返回都由取得资源的流程释放已取得的占用。
 
----
+### 11.4 请求、连接与并发
 
-# 95. Stream Context
+| 资源 | 开始持有 | 结束持有 | 负责分配／释放的服务 |
+| --- | --- | --- | --- |
+| 用户总并发 | 本次请求准入通过。 | 本次请求实际执行结束。 | 商品计费。 |
+| 当前用户在分组／订阅中的总并发和模型并发 | 与本次准入一同取得。 | 与请求执行一同结束；来源重试不释放。 | 商品计费。 |
+| 来源总并发和目标模型并发 | 本次来源尝试开始前取得。 | 该次来源尝试结束；换来源先结束旧尝试。 | 供给调度。 |
+| HTTP 输出或 WS 连接 | 连接建立／请求接入。 | 连接关闭或输出结束。 | 代理本实例。 |
 
-Streaming 请求建议单独维护：
+并发只跟随请求或来源尝试的执行范围，不跟随客户端是否在线、连接是否空闲、粘性关联是否存在，也不等待账务重试完成才释放。
 
-```go
-type StreamContext struct {
-    RequestID string
+同组并发限制在 Redis 中原子检查并占用，不能“先读取剩余量，再分别递增”。释放核对原凭据，重复释放无副作用；共享占用状态不可用时不放行新的容量申请。进程异常时从所属请求或尝试记录及截止时间完成清理，沿用同一释放操作，不增加待核对占用状态机或人工强制回收流程。
 
-    StartedAt time.Time
+### 11.5 时间与取消
 
-    InputTokens  int64
-    OutputTokens int64
+受理时为一次调用确定最大请求时长和截止时间；所有来源尝试共用剩余时间。最大时长作为系统参数，具体默认值在部署配置中确定。内部 RPC 超时与 AI 执行总期限分别配置。
 
-    BytesIn  int64
-    BytesOut int64
+| 情况 | 执行行为 | 账务行为 |
+| --- | --- | --- |
+| 客户端正常在线 | 持续读取上游、按协议输出。 | 依据最终结果结算。 |
+| 客户端断开或写入失败 | 停止向该连接写入；已受理调用继续执行和计量，直至成功、失败或本次截止时间。 | 断开本身不退款、不暂停来源。 |
+| 达到请求截止时间 | 取消本次上游调用和后续重试，结束本地执行并释放占用。 | 按超时失败收尾；截止前已确认成功的结果仍正常结算。 |
+| 最终结果已确定，结算 RPC 失败 | 保存结果，恢复原收尾操作，不再次调用上游。 | 使用原请求编号补交或查询结算。 |
 
-    FirstByteAt  time.Time
-    FirstTokenAt time.Time
-
-    Status string
-}
-```
-
----
-
-# 96. Backpressure
-
-Streaming Proxy 必须考虑：
-
-```text
-Provider Output
-      |
-      v
-Gateway
-      |
-      v
-Client
-```
+Go 中，执行上下文不继承客户端断连取消，而是使用独立的截止时间；收尾不能使用已取消的执行上下文。`context.WithoutCancel` 可保留请求上下文信息，但调用后需要明确建立本次执行的截止时间。[^go-context]
 
-如果：
+超时需要传到上游请求及执行流程，不能只让 Redis 键过期或外层 Handler 返回。平台取消连接不能证明外部异步任务已经停止；已有上游任务按第 12.5 节处理，不以断连为由重复提交生成。
 
-```text
-Provider > Client
-```
+### 11.6 执行结果与账务结果
 
-必须有背压。
+请求由代理确认唯一的最终执行结果；商品计费保存独立的预扣与结算结果。两者通过同一个请求编号关联，不把“结算尚未完成”写成“上游失败”。
 
-不能无限缓存。
+| 已知状态 | 后续动作 |
+| --- | --- |
+| 准入 RPC 响应丢失 | 查询或重发原准入操作，确认是否已预扣；未确认前不启动上游。 |
+| 来源分配 RPC 响应丢失 | 查询或重发原尝试的分配操作，确认已取得的来源。 |
+| 上游明确失败 | 按第 6.2 节决定重试，或确认最终失败并退回预扣。 |
+| 上游成功且计量已保存 | 继续完成原结算；不能因客户端离线或代理重启退款。 |
+| 实例异常退出 | 根据请求、尝试、截止时间和已保存结果恢复收尾；已创建的上游任务继续查询原任务。 |
 
-建议：
+预扣正常终态只有“已结算”和“已退回”。同一请求重复提交相同结果返回原结果；相互冲突的最终结果不能各自生效。最终结果和未完成收尾需要持久保存，不能仅存在于旧代理的内存重试队列。
 
-```text
-Bounded Buffer
-Flow Control
-Write Deadline
-Cancellation
-```
+## 12. 代理内部与协议执行
 
----
+### 12.1 模块及依赖
 
-# 97. Memory Safety
+代理内部保留接入、执行、输出、收尾四个职责，都是同一服务内的模块，不是四个微服务，也不要求每个模块对应一个 goroutine 或消息队列。
 
-AI 请求可能非常大。
+| 模块 | 输入与产出 | 持有的资源 |
+| --- | --- | --- |
+| 请求接入 | 标准请求 → 可信身份、协议输入和受理信息。 | 接入期间的请求体及协议解析对象。 |
+| 请求执行 | 协议输入、准入结果 → 来源尝试和唯一最终结果。 | 执行上下文、尝试状态、占用关联；调用协议实现。 |
+| 响应输出 | 协议响应／事件 → 客户端输出。 | 当前连接及有界输出缓冲，记录哪些内容已交付。 |
+| 结果收尾 | 最终结果、Usage、占用关联 → 结算、释放、调用记录。 | 持久结果及尚未完成的收尾操作。 |
 
-禁止无上限：
+执行模块调用商品计费和供给调度的客户端接口，并调用对应来源的协议接口。协议实现不了解钱包、产品消费顺序或来源评分，也不自行切换账号。协议解析与来源特殊接入代码不向公共执行器泄漏平台名称判断。
 
-```text
-io.ReadAll(body)
-```
+### 12.2 协议能力与实现
 
-尤其：
+初版以 OpenAI 标准规范作为协议契约。同一来源可以实现多个协议接口，同一来源实现可以配合多个账号或 API 配置实例使用。新增同类来源只增加配置；新增接入方式实现相应接口。
 
-```text
-large context
-large tool schema
-large images
-large multimodal request
-```
+| 内容 | 归属 |
+| --- | --- |
+| 路径、请求字段、事件与错误形式 | 对应标准协议实现。 |
+| 上游鉴权、模型映射、来源特有的请求步骤 | 具体来源实现；对外仍保持所承诺的标准语义。 |
+| 来源是否具备能力 | Go 接口实现；供给调度使用该能力描述筛选，不能仅凭一项手工配置宣称支持。 |
+| 最终结果、Usage、延迟、可重试错误与输出提交状态 | 协议执行返回给公共流程的结果信息。 |
+| 产品选择、重试预算、最终结算 | 公共执行流程及对应业务服务。 |
 
-要使用：
+Chat、Responses、图片、语音、视频保留自己的类型和语义。不引入 `Invoke(any)` 式万能协议接口，也不以“统一”为由丢弃标准字段。共享部分限于来源配置、执行关联、计量和必要的执行结果；它们不是对外 AI 协议。
 
-```text
-Max Request Body
-Streaming Parse
-Bounded Buffer
-```
+### 12.3 消耗计量
 
----
+计量属于协议实现。每次调用从上游标准结果提取实际消耗，输出响应时同步完成解析，最终交给商品计费服务计算费用。
 
-# 98. File / Multipart
+| 协议形式 | 计量提取位置 |
+| --- | --- |
+| Chat Completions 非流式 | 返回对象的 `usage`。 |
+| Chat Completions 流式 | 向上游开启 `stream_options.include_usage`，读取结束前的用量块；面向客户端仍按其请求选项处理。 |
+| Responses HTTP 非流式 | 最终 Response 对象的 `usage`。 |
+| Responses SSE / WS | 从最终响应及相应终止事件提取本次用量，成功完成事件为 `response.completed`。 |
+| 图片、语音、视频 | 按对应接口规范提取该操作提供的消耗信息或成功调用结果；不强行套用文本 Token 字段。 |
 
-如果以后支持：
+Chat 的末尾用量块和 Responses 的完成事件按官方接口定义处理。[^openai-chat][^openai-responses]
 
-```text
-Image Upload
-Audio Upload
-File Upload
-```
+内部 `Usage` 表达计费需要的实际用量，不包含价格。输入、输出、缓存等项目按协议含义转换；总输入已经包含缓存输入时，不能再把缓存部分作为普通输入重复计价。成功调用的次数消耗由模型次数价格与倍率计算，不把消息片段数或上游尝试数当作调用次数。
 
-Protocol Parser 必须支持：
+只提交最终成功结果的用量用于用户结算，失败尝试可保留在调用记录中但不收费。无用量字段不等于用量为零；接口没有定义 Token 计量时不能自行伪造，具体支持范围以该协议和已定义计费方式为准。
 
-```text
-Multipart
-Streaming Upload
-Binary Payload
-```
+### 12.4 Responses WebSocket
 
-不应该简单地：
+WebSocket 是承载方式，不是计费单位。建连时验证 API Key 并建立连接身份；每次生成进入同一请求执行流程，拥有自己的请求编号、准入、预扣、截止时间、来源占用、Usage 和结算。
 
 ```text
-ReadAll
+WS 连接（身份、读写、来源亲和、上游连接复用）
+  ├─ 调用 A：准入 → 来源尝试 → 计量 → 结算与释放
+  ├─ 调用 B：准入 → 来源尝试 → 计量 → 结算与释放
+  └─ 空闲：保留连接，不占模型调用并发
 ```
-
----
-
-# 99. Multimodal
 
-未来可能出现：
+同一连接后续调用仍检查当前用户和 Key 状态、产品有效期及额度。复用来源也重新申请本次容量，不能因建连时通过检查而长期绕过使用限制。
 
-```text
-Text
-Image
-Audio
-Video
-File
-```
+来源粘性固定启用，并复用可用的上游 WS 连接。`previous_response_id` 关联历史响应；`stream_id` 如用于标准 WS 多路调用，仅标识连接内有序通道，不替代历史响应关联。同一通道保持顺序，不同通道的事件按标识分发，不能混用调用结果或计量。[^openai-ws]
 
-Usage 也需要扩展：
-
-```text
-Input Tokens
-Output Tokens
-Image Units
-Audio Seconds
-Video Units
-File Units
-```
+每条连接使用明确的读写所有者；生成执行可以并行，连接事件由统一读取路径分发，写入有序进行。来源关联由供给调度共享，活动上游连接由当前代理实例持有，不通过 Redis 保存连接对象，也不增加跨实例连接迁移机制。
 
-因此 Usage 模型必须设计成可扩展结构。
+客户端断开后，停止接收新生成请求；已经受理的调用仍按第 11.5 节执行。上游连接丢失时不能假设原连接缓存仍存在，续接失败按照标准协议报告，不擅自删除 `previous_response_id` 重建会话。[^openai-ws]
 
----
+### 12.5 异步生成与资源访问
 
-# 100. 最终架构图
+协议返回上游任务 ID 时，任务创建与生成完成是两个阶段。代理保存本次请求、上游任务 ID、实际来源及预扣记录的关联；任务最终结果驱动原请求结算，状态查询不重新预扣，也不重新创建生成任务。
 
-整个系统最终建议保持如下结构：
+后续查询可由其他代理实例处理，但通过保存的来源关联访问同一个上游资源。对外保留标准任务结构和标识，内部请求编号不替换对外资源字段。任务处于生成执行中时，容量仍跟随该生成任务；每次状态查询不再另算一次模型生成并发。
 
-```text
-                                      INTERNET
-                                          |
-                    +---------------------+---------------------+
-                    |                     |                     |
-                    v                     v                     v
-             +-------------+       +-------------+       +-------------+
-             |   Gateway   |       |   User API  |       |  Admin API  |
-             |  DataPlane  |       |  Public API |       | Management  |
-             +------+------+\      +------+------+\      +------+------+
-                    |                    |                    |
-                    |                    +---------+----------+
-                    |                              |
-                    |                        Internal RPC
-                    |                              |
-                    |                              v
-                    |                  +------------------------+
-                    |                  |     Business Plane     |
-                    |                  |                        |
-                    |                  | Auth                   |
-                    |                  | User                   |
-                    |                  | Billing                |
-                    |                  | Quota                  |
-                    |                  | Provider               |
-                    |                  | Model                  |
-                    |                  | Config                 |
-                    |                  +-----------+------------+
-                    |                              |
-                    |                            Kratos
-                    |                              |
-                    |                    +---------+---------+
-                    |                    |                   |
-                    |                  Redis               MySQL
-                    |                    |
-                    |                   MQ
-                    |
-                    |
-                    |    Protocol Proxy
-                    |
-                    +------------------+
-                    |                  |
-                    v                  v
-             +-------------+    +-------------+
-             | HTTP/SSE    |    | WebSocket   |
-             +------+------+    +------+------+
-                    |                  |
-                    +--------+---------+
-                             |
-                             v
-                      +-------------+
-                      |    Router   |
-                      +------+------+ 
-                             |
-                             v
-                    +--------------------+
-                    |   Provider Pool    |
-                    +---------+----------+
-                              |
-              +---------------+---------------+
-              |               |               |
-              v               v               v
-         +---------+     +---------+     +---------+
-         | OpenAI  |     |Anthropic|     | Gemini  |
-         +---------+     +---------+     +---------+
+## 13. 事务、事件与配置
 
-```
+### 13.1 账务事务边界
 
----
+| 操作 | 同一 PostgreSQL 事务内提交的内容 |
+| --- | --- |
+| 购买订阅 | 钱包扣款、购买记录、订阅快照及初始额度、余额流水。 |
+| 请求预扣 | 当前周期状态更新、可用条件检查、实际预扣、预扣记录。 |
+| 请求成功结算 | 按原价格和倍率计算差额、钱包或订阅额度调整、Key 及短期消耗更新、终态与流水。 |
+| 请求失败收尾 | 退回原预扣、预扣终态及必要流水。 |
+| 管理员调整或返佣 | 余额修改、业务唯一记录、余额流水及审计关联。 |
 
-# 101. 核心数据流
+额度检查和扣减必须原子完成；不得先在事务外读取余额再放行多个请求。数据库事务仅覆盖短时间的数据修改，上游生成期间不持有账务事务或行锁。
 
-## Request
+预扣绑定原计费周期，跨周期完成的请求不按当前周期重新发起扣费。金额和次数支持精确小数与负值，数据库使用精确数值类型，Go 计算及 Protobuf 传输保持相同精度，不使用二进制浮点数表示账务金额。
 
-```text
-Client
-  |
-  v
-Gateway
-  |
-  +-- Protocol Detection
-  |
-  +-- Authentication
-  |
-  +-- Request Inspection
-  |
-  +-- Route
-  |
-  +-- Provider Selection
-  |
-  +-- Forward
-  |
-  v
-Provider
-```
+Redis 并发分配与 PostgreSQL 账务事务不是一个跨组件事务。商品计费以请求编号组织准入，中途失败释放已取得资源；只有整个准入已确认，代理才能启动上游。
 
-## Response
+### 13.2 可靠事件
 
-```text
-Provider
-  |
-  v
-Gateway
-  |
-  +-- Response Inspection
-  |
-  +-- Usage Accumulation
-  |
-  +-- Response Forward
-  |
-  v
-Client
-```
+鉴权、准入和来源分配走同步 RPC。注册返佣、邮件、异步记录和配置通知使用 JetStream，由业务所属服务的后台模块处理。
 
-## Billing
+业务变更和待发送事件在同一个数据库事务内保存；后台投递失败重发同一事件。消费者以业务编号判断是否已处理，在业务提交后确认消息。账务去重由唯一业务记录和事务保证，不单独依赖消息系统去重。
 
-```text
-Usage
-  |
-  v
-Usage Event
-  |
-  v
-MQ
-  |
-  v
-Billing Service
-  |
-  +-- Pricing
-  +-- Balance
-  +-- Quota
-  +-- Ledger
+```mermaid
+sequenceDiagram
+    participant I as 账号服务
+    participant DB as 账号数据库
+    participant Q as JetStream
+    participant B as 商品计费服务
+    I->>DB: 同一事务：用户、邀请关系、注册事件
+    DB-->>I: 提交成功
+    I->>Q: 后台投递原注册事件
+    Q->>B: 可重复交付
+    B->>B: 事务：查重、返佣入账、流水、处理记录
+    B-->>Q: 事务提交后确认
 ```
 
----
+邮件投递归用户运营服务，验证码生成与校验归账号服务。后台任务不独立拆成新业务服务；处理并发和积压与 AI 执行资源分别控制。
 
-# 102. 最终技术决策
-
-## Gateway
-
-采用：
-
-```text
-Go
-```
+### 13.3 配置生效
 
-核心运行时：
+部署参数从配置文件或环境变量加载；管理端可修改的业务参数保存在数据所属服务。修改由所属服务完成校验、持久化及变更通知。
 
-```text
-Go Standard Library
-+
-成熟协议库
-+
-自研 Proxy Runtime
-+
-自研 Protocol Inspector
-+
-自研 Routing Engine
-+
-自研 Usage Metering
-```
+| 配置 | 生效范围 |
+| --- | --- |
+| 用户状态、角色权限、会话、Key | 后续身份及权限检查使用当前有效状态。 |
+| 来源、管理组、模型、并发和权重 | 后续分配使用当前配置；已有占用保留，降低上限不篡改在途计数。 |
+| 模型基础价格与产品倍率 | 后续受理请求使用新值；已受理请求保留计费依据。 |
+| 订阅商品 | 只影响后续购买；已购买实例使用自身快照及针对性调整。 |
+| 用户默认并发 | 只在注册时赋值；已有用户不随默认值变化。 |
 
----
+配置修改、版本及待通知事件一并提交。实例按版本失效或更新缓存，旧通知不覆盖新配置；涉及权限、准入和价格的关键判断由所属服务确认当前有效数据，不能仅靠通知最终送达。实例启动或重连后重新加载必要状态。
 
-## Business Services
+## 14. 身份与调用权限
 
-采用：
+### 14.1 外部身份入口
 
-```text
-Kratos
-```
+用户接口验证用户 token，管理接口验证管理员 token，代理验证 API Key。注册、登录等公开操作明确声明匿名入口。认证通过后，将主体类型、主体 ID、会话／Key 标识和请求编号写入只读上下文。
 
-用于：
+入口不信任客户端自带的内部身份字段。后续业务读取已验证上下文，不重新解析外部凭据；资源归属与当前权限检查仍由执行操作的服务负责，不能以“已登录”替代“可操作该资源”。
 
-```text
-gRPC
-Service Discovery
-Load Balancing
-Middleware
-Business RPC
-```
+### 14.2 内部调用
 
----
+| 控制 | 执行位置 | 约束 |
+| --- | --- | --- |
+| 服务身份 | gRPC 传输层 mTLS | 验证调用方和被调用服务，Consul 地址不替代身份验证。 |
+| RPC 调用范围 | 统一拦截器 | 代理仅可调用鉴权、准入、调度、结算等执行接口，不能调用管理员余额调整。 |
+| 实际操作者 | 入口及内部身份拦截器 | 使用受信任的短期内部身份凭证传递并还原上下文；不重复转发原始外部 token。 |
+| 当前权限和资源归属 | 所属服务 | 角色权限、封禁、会话撤销和资源范围按当前状态执行。 |
+| 消息权限 | NATS 连接与 subject 权限 | 各服务独立凭据，只能发布／消费自身职责范围的事件。 |
 
-## Gateway 不使用 Kratos Transport 作为核心
+后台处理使用服务身份，保存原始操作者用于审计。已受理请求的结算、退款和资源释放依据原业务记录授权，不因用户退出登录或会话到期而遗留账务。
 
-原因：
+证书加载、轮换、连接更新和内部身份传递由公共通信组件处理，不散落在各业务方法中。管理操作审计关联操作者、请求、操作对象及执行结果；凭据、密码和上游密钥不进入普通日志。
 
-```text
-Gateway 是 Proxy
-而不是普通 RPC Service
-```
+## 15. 部署、下线与系统观测
 
----
+### 15.1 多实例运行
 
-# 103. 最核心的设计边界
+每个服务独立配置实例数，通过 Consul 注册服务名、实例 ID、地址、版本和健康状态。副本之间共享所属的持久数据与必要运行状态，不以单机内存维护全局余额或并发。
 
-最终系统遵循：
+代理扩容依据连接、活跃执行和带宽；调度扩容依据来源申请及状态操作量；商品计费扩容依据事务吞吐。扩容应用时同时约束数据库总连接数、Redis 操作压力和后台消费并发，不让每个副本无限增加连接池。
 
-```text
-                   CLIENT
-                      |
-                      v
-              +---------------+
-              | AI Gateway    |
-              |               |
-              | Proxy Runtime |
-              | Protocol      |
-              | Routing       |
-              | Metering      |
-              +-------+-------+
-                      |
-              原协议继续向上游
-                      |
-                      v
-                 PROVIDER
-```
+反向代理允许标准 SSE 和 WS 传输，不缓存整个流式结果，不以统一短超时截断已受理 AI 调用。内部 RPC 保留自己的短超时，AI 执行使用本次请求期限。
 
-与此同时：
+### 15.2 正常下线
 
 ```text
-                    Gateway
-                       |
-                   Internal RPC
-                       |
-                       v
-              +-------------------+
-              | Business Services |
-              |                   |
-              | Auth              |
-              | Billing           |
-              | Quota             |
-              | Provider          |
-              | User              |
-              | Config            |
-              +---------+---------+
-                        |
-                      Kratos
-                        |
-                  Redis / MySQL / MQ
+停止受理新任务、更新就绪与发现状态
+    → 已受理调用继续执行至结束或各自截止时间
+    → 完成仍需输出的响应，关闭空闲或已完成的 WS 连接
+    → 收尾完成，或最终结果及待处理操作已可靠交接
+    → 关闭内部客户端与存储连接
+    → 进程退出
 ```
-
-最终目标不是：
-
-> “把所有东西做成 Kratos 微服务。”
-
-而是：
-
-> **把 Proxy Data Plane 和传统 Business Microservice 分开，各自使用最适合自己的技术模型。**
-
----
 
-# 104. Codex 开发约束
+停止接单包括现有 WS 连接上的新生成请求；已有调用不因下线信号被统一取消。等待条件以执行登记和协议连接为准，覆盖客户端已经断开但仍在执行的请求。
 
-后续使用 Codex 开发时，应遵循以下原则：
+Go `Server.Shutdown` 不负责等待已接管的 WebSocket 连接，代理必须自行管理这些连接及其活动调用。[^go-http]
 
-```text
-1. 不要将 Gateway 改造成传统 Kratos Service。
-
-2. 不要为了统一内部模型而强制转换 Provider Protocol。
-
-3. 不要把 HTTP/SSE/WebSocket/gRPC 强制统一为单一 Transport。
-
-4. Streaming 必须保持 Streaming。
-
-5. Proxy Forwarding 与 Protocol Inspection 必须解耦。
-
-6. Usage Parser 不应该直接操作 Billing Database。
-
-7. Billing 通过 Usage Event 与 Gateway 解耦。
-
-8. Gateway Data Plane 尽可能 Stateless。
-
-9. Provider Routing 必须独立于 Protocol Parser。
-
-10. Client -> Gateway 与 Gateway -> Provider 是两套独立的负载均衡体系。
-
-11. Gateway -> Internal Business Service 可以使用 Kratos/gRPC。
-
-12. 不要因为 Business Service 使用 Kratos，而让 Gateway Data Plane 受到 Kratos API/Transport 的限制。
-
-13. 所有 Streaming 实现必须考虑 Backpressure、Cancellation、Timeout 和 Graceful Shutdown。
-
-14. 所有 Billing 事件必须支持幂等。
-
-15. 所有 Provider Failover 必须区分 Streaming 和 Non-Streaming。
-
-16. Gateway 不允许无上限缓存完整 Request/Response Body。
+新实例接收新请求，旧实例处理在途请求。正常下线不另设自动强杀倒计时，也不为旧请求重置最大执行时间；显式强制停止作为异常中断处理。滚动更新期间，内部接口和存储变更保持对在途旧请求的兼容。
 
-17. 优先增量解析，而不是完整 Buffer 后解析。
+### 15.3 系统观测
 
-18. 新增协议应该通过 Protocol Inspector / Adapter 扩展，而不是修改 Proxy Runtime 核心。
+管理接口聚合服务目录、运行指标和通信关系，向前端返回节点、边及指标；前端支持拓扑与列表切换，查看系统、服务和实例三个层次。
 
-19. 新增 Provider 应尽量只影响 Provider Config、Protocol Parser、Usage Parser 和 Routing Policy。
+| 数据来源 | 展示内容 |
+| --- | --- |
+| Consul 与服务启动信息 | 服务及实例目录、版本、运行地址、启动时间、存活／就绪／下线状态。 |
+| 运行时及资源采集 | CPU、内存、goroutine、GC、连接、文件描述符。 |
+| HTTP／gRPC 通信层 | 服务调用方向、流量、延迟、连接失败、超时与断连。 |
+| 基础设施客户端与采集器 | 数据库、Redis、消息系统的可达性、连接池、等待及积压。 |
 
-20. 核心 Runtime 应保持协议无关。
-```
-
----
-
-# 105. 开发优先级
-
-建议严格按照以下顺序：
-
-```text
-Phase 1
-|
-+-- Proxy Runtime
-+-- HTTP/1.1
-+-- SSE
-+-- OpenAI-compatible
-|
-+-- Request Inspector
-+-- Response Inspector
-+-- Usage Meter
-+-- Provider Router
-+-- Basic LB
-+-- Basic Health Check
-|
-v
-
-Phase 2
-|
-+-- Anthropic
-+-- Gemini
-+-- WebSocket
-+-- Rate Limit
-+-- Quota
-+-- Failover
-|
-v
-
-Phase 3
-|
-+-- gRPC
-+-- HTTP/2
-+-- Advanced Routing
-+-- Cost Based Routing
-+-- Advanced Metering
-|
-v
-
-Phase 4
-|
-+-- Realtime Protocol
-+-- More Providers
-+-- Advanced Streaming Recovery
-+-- Global Routing
-+-- Multi-Region
-```
-
----
+采集在启动组件、中间件和基础设施客户端接入，不向业务方法插入健康判断。余额不足、模型业务失败或结算成功率不作为系统健康依据；来源业务状态仍由供给调度处理。
 
-# 106. 架构总结
+采集和上报有界、异步，业务不等待监控上传。没有数据或数据过期显示未知，不显示为零负载，也不直接判定被观察服务故障。暂时没有流量的已注册实例仍应出现在拓扑中。
 
-本项目不是：
+## 16. Go 实现边界与验证基线
 
-```text
-Traditional Microservice Gateway
-```
+### 16.1 代码依赖与资源管理
 
-而是：
-
-```text
-AI Protocol-aware Proxy Platform
-```
+服务按业务职责组织包，入口只负责协议及调用编排。公共代码限于服务启动、通信、身份上下文、观测和实际共用的数据契约；不建立包含所有领域模型和业务规则的公共包。
 
-核心架构：
+| 实现边界 | 约束 |
+| --- | --- |
+| 依赖注入 | 通过构造函数显式传入所需依赖；接口由使用方按实际能力定义，业务对象不依赖全局服务容器。 |
+| 协议实现 | 按协议定义小接口和明确类型；复用同协议处理，不增加层层包装的通用执行框架。 |
+| 执行与并发 | goroutine 对应实际需要独立推进的执行或连接读写；不为每段业务步骤、每个 Token 创建 goroutine。 |
+| 资源归属 | 获取资源的作用域安排释放；`defer` 用于明确作用域的本地收尾，跨服务释放由幂等操作保证。 |
+| 连接与锁 | 复用上游及内部连接；共享状态锁只保护短临界区，不持锁等待网络或模型生成。 |
+| 流式处理 | 增量转发并提取计量；必要缓冲有界，慢客户端采用背压，断开后解除输出等待。 |
+| 错误处理 | 使用可识别的错误类型和结果信息区分用户拒绝、来源故障、协议失败与内部通信失败，不靠错误字符串驱动核心业务。 |
 
-```text
-                 Public
-                   |
-        +----------+----------+
-        |          |          |
-      Gateway    User API   Admin API
-        |
-        |
-        v
-   Protocol Proxy
-        |
-        v
-     Router
-        |
-        v
- Provider Pool
-        |
-        v
-    AI Provider
-
-
-Gateway
-   |
-   | Internal RPC
-   v
-Business Services
-   |
-   v
-Kratos
-   |
-   +--- Redis
-   +--- MySQL
-   +--- MQ
-```
+这些边界不要求所有服务机械套用同一套分层目录。小模块保持直接调用，只有真实的服务、协议或存储边界才定义接口；不为预期中的第三方来源预先搭建插件平台。
 
-最终原则：
+### 16.2 关键验证场景
 
-```text
-             Data Plane
-                 |
-        自研 Proxy Runtime
-                 |
-       Protocol + Streaming
-                 |
-        Routing + Metering
-                 |
-                 v
-             Provider
-
-
-             Business Plane
-                 |
-               Kratos
-                 |
-         Internal Microservices
-                 |
-          Billing / User / Auth
-```
+| 范围 | 必须验证的结果 |
+| --- | --- |
+| 并发准入 | 多实例同时调用同一用户／产品或来源／模型时，不超过配置容量；释放重发不造成负计数。 |
+| 账务幂等 | 准入和结算响应丢失后使用原编号重试，不重复扣款或退回；成功与失败终态不能同时生效。 |
+| 周期与调价 | 长请求跨周期、执行期间调价，仍使用原预扣绑定的周期与计费依据。 |
+| 来源选择 | 不跨产品候选池，Top-K 不造成其他可用候选永久被忽略，容量竞争后继续尝试可分配候选。 |
+| 来源重试 | 首次失败后可安全完整重发；已交付不可重放内容时不拼接，次数与截止时间不重置。 |
+| 协议计量 | 非流式、SSE、WS 提取一致的实际用量；不重复计算缓存输入，不把失败尝试并入用户费用。 |
+| 状态关联 | `previous_response_id`、会话和任务引用访问正确来源；开关关闭或实例切换不丢失资源语义。 |
+| WS | 每次调用独立准入和结算；空闲连接不占生成并发；多路事件和用量不串请求。 |
+| 断连与下线 | 客户端断开后已受理请求继续；正常下线不接新任务，保留旧调用，独立等待 WS 与执行任务。 |
+| 权限与观测 | 无法伪造内部身份或越权调用管理 RPC；监控故障不阻塞业务，也不把业务拒绝判断成实例故障。 |
 
-**Data Plane 追求协议自由、高性能、Streaming 和可观测性。**
+第 8 章的调用明细展示字段仍保留为后续界面细化项。K、评分系数、最大请求时长默认值、数据库字段及具体 Go/RPC 命名属于实现落地项，不改变本文件已经确定的服务和执行边界。
 
-**Business Plane 追求业务一致性、服务治理和微服务化。**
+## 参考依据
 
-两者通过内部 RPC 连接，但不应该互相限制。
+本文的服务划分和业务约束来自已确认讨论。下列外部材料用于核对协议、标准库行为及调度／重试决策；不作为 GateAPI 的代码组织模板。核对日期：2026-09-10。
 
-这个边界是整个系统最重要的架构决策。
+[^sub2api-scheduling]: [sub2api：来源调度](https://github.com/Wei-Shaw/sub2api/blob/main/backend/internal/service/openai_account_scheduler.go)。参考评分、Top-K、加权抽取的决策，不移植其调度模式、代码结构或策略分支。
+[^sub2api-retry]: [sub2api：网关处理](https://github.com/Wei-Shaw/sub2api/blob/main/backend/internal/handler/openai_gateway_handler.go)。参考输出已经提交时是否允许来源切换的判断边界。
+[^codex2api-retry]: [codex2api：代理处理](https://github.com/james-6-23/codex2api/blob/main/proxy/handler.go)。参考有效内容、客户端可见输出与仍可丢弃尝试输出的区分，不采用其特有缓冲和重试模式。
+[^openai-chat]: [OpenAI：Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)。`usage`、`stream_options.include_usage` 和 `prompt_cache_key`。
+[^openai-state]: [OpenAI：Conversation state](https://developers.openai.com/api/docs/guides/conversation-state)。响应引用和会话对象语义。
+[^openai-responses]: [OpenAI：Responses streaming events](https://developers.openai.com/api/reference/resources/responses/streaming-events)。Response 完成事件与用量结构。
+[^openai-ws]: [OpenAI：WebSocket mode](https://developers.openai.com/api/docs/guides/websocket-mode)。生成事件、历史响应引用、多路通道及连接状态。
+[^go-context]: [Go：context.WithoutCancel](https://pkg.go.dev/context#WithoutCancel)。取消信号与截止时间行为。
+[^go-http]: [Go：http.Server.Shutdown](https://pkg.go.dev/net/http#Server.Shutdown)。正常关闭与 WebSocket 等接管连接的边界。

@@ -1,23 +1,53 @@
 server:
   http:
-    addr: 0.0.0.0:8000
-    timeout: 5s
-data:
-  redis:
-    addr: ${REDIS_ADDR:127.0.0.1:6379}
-    username: ""
-    password: ""
-    d_b: 0
-    dial_timeout: 3s
-    read_timeout: 0.2s
-    write_timeout: 0.2s
-    pool_size: 10
-    min_idle_conns: 5
-    enable_tls: false
-    host: 127.0.0.1
-consul:
-  address: 127.0.0.1:8500
-  scheme: http
-  datacenter: dc1
-  token: ""
-  wait_time: 5s
+    addr: ${HTTP_ADDR:0.0.0.0:8001}
+    advertise_addr: ${HTTP_ADVERTISE_ADDR:127.0.0.1:8001}
+    timeout: 3s
+  management:
+    # Use an explicitly reachable private address for cross-container probes.
+    addr: ${MANAGEMENT_ADDR:127.0.0.1:9101}
+    advertise_addr: ${MANAGEMENT_ADVERTISE_ADDR:127.0.0.1:9101}
+    timeout: 3s
+
+discovery:
+  address: ${CONSUL_ADDRESS:127.0.0.1:8500}
+  scheme: ${CONSUL_SCHEME:http}
+  token: "${CONSUL_TOKEN:}"
+  datacenter: "${CONSUL_DATACENTER:}"
+  timeout: 5s
+  health_check_interval: 10s
+
+observability:
+  tracing_enabled: ${TRACING_ENABLED:true}
+  otlp_endpoint: "${OTLP_ENDPOINT:}"
+  otlp_insecure: ${OTLP_INSECURE:false}
+  trace_sample_ratio: ${TRACE_SAMPLE_RATIO:0.1}
+  shutdown_timeout: 3s
+
+security:
+  tls:
+    cert_file: "${SERVICE_CERT_FILE:}"
+    key_file: "${SERVICE_KEY_FILE:}"
+    ca_file: "${SERVICE_CA_FILE:}"
+    service_dns: admin.gateapi.internal
+  identity:
+    signing_key_file: "${IDENTITY_SIGNING_KEY_FILE:}"
+    # Explicit issuer DNS -> public PEM files. Empty trusts no RPC caller, including health.
+    verification_key_files: {}
+    ttl: 60s
+
+# Configuration only until actual business RPC clients are introduced.
+clients:
+  timeout: 3s
+  account:
+    endpoint: discovery:///gateapi:account
+    service_dns: account.gateapi.internal
+  billing:
+    endpoint: discovery:///gateapi:billing
+    service_dns: billing.gateapi.internal
+  operations:
+    endpoint: discovery:///gateapi:operations
+    service_dns: operations.gateapi.internal
+  scheduler:
+    endpoint: discovery:///gateapi:scheduler
+    service_dns: scheduler.gateapi.internal

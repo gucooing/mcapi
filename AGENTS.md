@@ -1,7 +1,7 @@
 # Repository Guidelines
 
 This repository is a Go multi-application workspace. It contains the public
-protocol definitions, four independently wired applications, and shared
+protocol definitions, seven independently wired applications, and shared
 packages. Keep changes aligned with the application that owns the behavior;
 do not recreate a repository-wide `internal/` layer.
 
@@ -25,13 +25,18 @@ The application names and their command names are:
 
 | Application | Command | Responsibility |
 | --- | --- | --- |
-| `apps/gateway` | `cmd/gateway` | Gateway/data-plane entrypoint |
-| `apps/user` | `cmd/user` | User-facing API |
-| `apps/admin` | `cmd/admin` | Administration API |
-| `apps/business` | `cmd/business` | Internal business services |
+| `apps/user` | `cmd/user` | User HTTP entrypoint |
+| `apps/admin` | `cmd/admin` | Administration HTTP entrypoint |
+| `apps/proxy` | `cmd/proxy` | AI protocol and execution entrypoint |
+| `apps/account` | `cmd/account` | Accounts, sessions, roles, and API Key configuration |
+| `apps/billing` | `cmd/billing` | Products, subscriptions, accounting, and admission |
+| `apps/scheduler` | `cmd/scheduler` | Sources, capacity, and source selection |
+| `apps/operations` | `cmd/operations` | Announcements, tickets, and email delivery |
 
-Each application currently exposes the same four layers (`biz`, `data`,
-`service`, `server`) and owns its configuration and Ent client. Shared code
+Each application owns its configuration and its actual implementation layers.
+Add `biz`, `data`, and `service` only when the corresponding behavior exists;
+HTTP entrypoints do not own domain storage. Services with Ent schemas own
+their generated clients. Shared code
 belongs in `pkg` only when it has no application-specific policy or state.
 Each `apps/<application>/conf` directory is an independent Buf module because
 the applications own separate configuration contracts.

@@ -7,34 +7,55 @@
 package main
 
 import (
-	"gateapi/internal/biz"
-	"gateapi/internal/conf"
-	"gateapi/internal/data"
-	"gateapi/internal/server"
-	"gateapi/internal/service"
-	"github.com/go-kratos/kratos/v3"
+	"context"
+	"github.com/gucooing/gateapi/apps/user/conf"
+	"github.com/gucooing/gateapi/apps/user/server"
+	"github.com/gucooing/gateapi/pkg/bootstrap"
+	"github.com/gucooing/gateapi/pkg/observability"
 	"log/slog"
-)
-
-import (
-	_ "go.uber.org/automaxprocs"
 )
 
 // Injectors from wire.go:
 
-// wireApp init kratos application.
-func wireApp(confServer *conf.Server, confData *conf.Data, logger *slog.Logger) (*kratos.App, func(), error) {
-	dataData, cleanup, err := data.NewData(confData)
+func wireApp(contextContext context.Context, info bootstrap.Info, confBootstrap *conf.Bootstrap, logger *slog.Logger) (*bootstrap.App, func(), error) {
+	discovery := confBootstrap.Discovery
+	confServer := confBootstrap.Server
+	client, cleanup, err := newDiscovery(discovery, confServer, logger)
 	if err != nil {
 		return nil, nil, err
 	}
-	todoRepo := data.NewTodoRepo(dataData)
-	todoUsecase := biz.NewTodoUsecase(todoRepo)
-	todoService := service.NewTodoService(todoUsecase)
-	grpcServer := server.NewGRPCServer(confServer, todoService)
-	httpServer := server.NewHTTPServer(confServer, todoService)
-	app := newApp(logger, grpcServer, httpServer)
+	health := newHealth()
+	metrics, err := observability.NewMetrics()
+	if err != nil {
+		cleanup()
+		return nil, nil, err
+	}
+	confObservability := confBootstrap.Observability
+	tracing, cleanup2, err := newTracing(contextContext, confObservability, info, logger)
+	if err != nil {
+		cleanup()
+		return nil, nil, err
+	}
+	httpServer, err := server.NewHTTPServer(confServer, health, metrics, tracing)
+	if err != nil {
+		cleanup2()
+		cleanup()
+		return nil, nil, err
+	}
+	managementServer, err := server.NewManagementServer(confServer, health, metrics, tracing)
+	if err != nil {
+		cleanup2()
+		cleanup()
+		return nil, nil, err
+	}
+	app, err := newApp(info, logger, client, health, httpServer, managementServer)
+	if err != nil {
+		cleanup2()
+		cleanup()
+		return nil, nil, err
+	}
 	return app, func() {
+		cleanup2()
 		cleanup()
 	}, nil
 }

@@ -1,0 +1,77 @@
+syntax = "proto3";
+package gateapi.proxy.conf;
+
+option go_package = "github.com/gucooing/gateapi/apps/proxy/conf;conf";
+
+import "google/protobuf/duration.proto";
+
+message Bootstrap {
+  Server server = 1;
+  Discovery discovery = 2;
+  Observability observability = 3;
+  Data data = 4;
+  Execution execution = 5;
+}
+
+message Server {
+  message HTTP {
+    string network = 1;
+    string addr = 2;
+    // Reachable instance address for service discovery. Includes the port.
+    string advertise_addr = 3;
+    google.protobuf.Duration read_header_timeout = 4;
+    google.protobuf.Duration idle_timeout = 5;
+    int32 max_header_bytes = 6;
+  }
+  message Management {
+    string addr = 1;
+    string advertise_addr = 2;
+    google.protobuf.Duration timeout = 3;
+  }
+  HTTP http = 1;
+  Management management = 2;
+}
+
+message Execution {
+  // Required deployment parameter; independent from client and RPC timeouts.
+  google.protobuf.Duration max_duration = 1;
+}
+
+message Discovery {
+  string address = 1;
+  string scheme = 2;
+  string token = 3;
+  string datacenter = 4;
+  google.protobuf.Duration timeout = 5;
+  google.protobuf.Duration health_check_interval = 6;
+}
+
+message Observability {
+  string otlp_endpoint = 1;
+  bool otlp_insecure = 2;
+  double trace_sample_ratio = 3;
+  google.protobuf.Duration shutdown_timeout = 4;
+  bool tracing_enabled = 5;
+}
+
+message Data {
+  message Postgres {
+    string dsn = 1;
+    int32 max_open_conns = 2;
+    int32 max_idle_conns = 3;
+    google.protobuf.Duration conn_max_idle_time = 4;
+    google.protobuf.Duration conn_max_lifetime = 5;
+    google.protobuf.Duration ping_timeout = 6;
+  }
+  message NATS {
+    repeated string servers = 1;
+    string credentials_file = 2;
+    google.protobuf.Duration connect_timeout = 3;
+    google.protobuf.Duration drain_timeout = 4;
+    google.protobuf.Duration reconnect_wait = 5;
+    int32 max_reconnects = 6;
+    int32 reconnect_buffer_size = 7;
+  }
+  Postgres postgres = 1;
+  NATS nats = 2;
+}

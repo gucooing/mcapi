@@ -1,83 +1,63 @@
 GO ?= go
 BUF ?= buf
-
 VERSION ?= $(shell git describe --tags --always)
 BIN_DIR ?= bin
+SERVICES := admin user proxy account billing scheduler operations
 
-.PHONY: init
-# Install repository generation tools.
+# Discover only source files; an application without contracts or schemas has
+# nothing to generate. Keep this shell-independent for Windows and Unix hosts.
+rwildcard = $(foreach d,$(wildcard $1*),$(call rwildcard,$d/,$2) $(filter $(subst *,%,$2),$d))
+API_PROTOS := $(filter-out api/gen/%,$(call rwildcard,api/,*.proto))
+ENT_SERVICES := $(foreach app,$(SERVICES),$(if $(wildcard apps/$(app)/data/ent/schema/*.go),$(app)))
+CONFIG_TARGETS := $(addprefix config-,$(SERVICES))
+WIRE_TARGETS := $(addprefix wire-,$(SERVICES))
+BUILD_TARGETS := $(addprefix build-,$(SERVICES))
+ENT_TARGETS := $(addprefix ent-,$(ENT_SERVICES))
+
+.PHONY: init api config ent wire generate tidy build all help $(CONFIG_TARGETS) $(WIRE_TARGETS) $(BUILD_TARGETS) $(ENT_TARGETS)
+
 init:
-	$(GO) install github.com/google/wire/cmd/wire@latest
+	$(GO) install github.com/google/wire/cmd/wire@v0.7.0
 	$(GO) install github.com/bufbuild/buf/cmd/buf@latest
-	$(GO) install entgo.io/ent/cmd/ent@latest
+	$(GO) install entgo.io/ent/cmd/ent@v0.14.6
 
-.PHONY: api
-# Generate public API code under api/gen.
 api:
+ifneq ($(strip $(API_PROTOS)),)
 	$(BUF) generate --template buf.gen.yaml
+else
+	$(info No public Proto sources; skipping API generation.)
+endif
 
-.PHONY: config
-# Generate configuration protobufs for every application.
-config:
-	cd apps/admin/conf && $(BUF) generate --template ../../../buf.gen.config.yaml
-	cd apps/business/conf && $(BUF) generate --template ../../../buf.gen.config.yaml
-	cd apps/gateway/conf && $(BUF) generate --template ../../../buf.gen.config.yaml
-	cd apps/user/conf && $(BUF) generate --template ../../../buf.gen.config.yaml
+config: $(CONFIG_TARGETS)
+$(CONFIG_TARGETS): config-%: apps/%/conf/conf.proto
+	cd apps/$*/conf && $(BUF) generate --template ../../../buf.gen.config.yaml
 
-.PHONY: ent
-# Regenerate Ent clients and schemas for every application.
-ent:
-	$(GO) generate ./apps/admin/data/ent
-	$(GO) generate ./apps/business/data/ent
-	$(GO) generate ./apps/gateway/data/ent
-	$(GO) generate ./apps/user/data/ent
+ent: $(ENT_TARGETS)
+ifeq ($(strip $(ENT_SERVICES)),)
+	$(info No business schemas; skipping Ent generation.)
+endif
+ifneq ($(strip $(ENT_SERVICES)),)
+$(ENT_TARGETS): ent-%:
+	$(GO) run -mod=readonly entgo.io/ent/cmd/ent@v0.14.6 generate --target ./apps/$*/data/ent ./apps/$*/data/ent/schema
+endif
 
-.PHONY: wire
-# Regenerate Wire injectors for every command.
-wire:
-	$(GO) generate ./cmd/admin
-	$(GO) generate ./cmd/business
-	$(GO) generate ./cmd/gateway
-	$(GO) generate ./cmd/user
+wire: $(WIRE_TARGETS)
+$(WIRE_TARGETS): wire-%:
+	$(GO) run -mod=readonly github.com/google/wire/cmd/wire@v0.7.0 ./cmd/$*
 
-.PHONY: generate
-# Run all Go generators without changing dependency versions.
 generate: ent wire
 
-.PHONY: tidy
-# Synchronize go.mod and go.sum with the source tree.
 tidy:
 	$(GO) mod tidy
 
-.PHONY: build
-# Build one binary per command into bin/.
-build:
-	@mkdir -p $(BIN_DIR)
-	$(GO) build -ldflags "-X main.Version=$(VERSION)" -o $(BIN_DIR)/admin ./cmd/admin
-	$(GO) build -ldflags "-X main.Version=$(VERSION)" -o $(BIN_DIR)/business ./cmd/business
-	$(GO) build -ldflags "-X main.Version=$(VERSION)" -o $(BIN_DIR)/gateway ./cmd/gateway
-	$(GO) build -ldflags "-X main.Version=$(VERSION)" -o $(BIN_DIR)/user ./cmd/user
+build: $(BUILD_TARGETS)
+$(BUILD_TARGETS): build-%:
+	$(GO) build -mod=readonly -ldflags "-X main.Version=$(VERSION)" -o $(BIN_DIR)/ ./cmd/$*
 
-.PHONY: all
-# Generate all protobuf, Ent, and Wire artifacts.
 all: api config generate
 
-.PHONY: help
-# Show available targets.
 help:
-	$(info )
-	$(info Usage:)
-	$(info   make [target])
-	$(info )
-	$(info Targets:)
-	$(info   init       Install repository generation tools.)
-	$(info   api        Generate public API code under api/gen.)
-	$(info   config     Generate configuration protobufs for every application.)
-	$(info   ent        Regenerate Ent clients and schemas for every application.)
-	$(info   wire       Regenerate Wire injectors for every command.)
-	$(info   generate   Run all Go generators without changing dependency versions.)
-	$(info   tidy       Synchronize go.mod and go.sum with the source tree.)
-	$(info   build      Build one binary per command into bin/.)
-	$(info   all        Generate all protobuf, Ent, and Wire artifacts.)
+	$(info Usage: make [init|api|config|ent|wire|generate|tidy|build|all])
+	$(info Individual targets: config-<service>, wire-<service>, build-<service>.)
 
 .DEFAULT_GOAL := help

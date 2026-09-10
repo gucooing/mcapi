@@ -1,19 +1,50 @@
 server:
   http:
-    addr: 0.0.0.0:8000
-    timeout: 1s
-  grpc:
-    addr: 0.0.0.0:9000
-    timeout: 1s
-data:
-  database:
-    driver: mysql
-    source: ${DATABASE_SOURCE:root:root@tcp(127.0.0.1:3306)/test?timeout=5s&parseTime=True&loc=Local&charset=utf8mb4}
-    # Development conveniences. Keep both false in production and apply schema
-    # changes as a separate reviewed step.
-    debug: true
-    auto_migrate: true
-  redis:
-    addr: ${REDIS_ADDR:127.0.0.1:6379}
-    read_timeout: 0.2s
-    write_timeout: 0.2s
+    addr: ${HTTP_ADDR:0.0.0.0:8000}
+    advertise_addr: ${HTTP_ADVERTISE_ADDR:127.0.0.1:8000}
+    timeout: 3s
+  management:
+    # Use an explicitly reachable private address for cross-container probes.
+    addr: ${MANAGEMENT_ADDR:127.0.0.1:9100}
+    advertise_addr: ${MANAGEMENT_ADVERTISE_ADDR:127.0.0.1:9100}
+    timeout: 3s
+
+discovery:
+  address: ${CONSUL_ADDRESS:127.0.0.1:8500}
+  scheme: ${CONSUL_SCHEME:http}
+  token: "${CONSUL_TOKEN:}"
+  datacenter: "${CONSUL_DATACENTER:}"
+  timeout: 5s
+  health_check_interval: 10s
+
+observability:
+  tracing_enabled: ${TRACING_ENABLED:true}
+  otlp_endpoint: "${OTLP_ENDPOINT:}"
+  otlp_insecure: ${OTLP_INSECURE:false}
+  trace_sample_ratio: ${TRACE_SAMPLE_RATIO:0.1}
+  shutdown_timeout: 3s
+
+security:
+  tls:
+    cert_file: "${SERVICE_CERT_FILE:}"
+    key_file: "${SERVICE_KEY_FILE:}"
+    ca_file: "${SERVICE_CA_FILE:}"
+    service_dns: user.gateapi.internal
+  identity:
+    signing_key_file: "${IDENTITY_SIGNING_KEY_FILE:}"
+    # Explicit issuer DNS -> public PEM files. Empty trusts no RPC caller, including health.
+    verification_key_files: {}
+    ttl: 60s
+
+# Configuration only until actual business RPC clients are introduced.
+clients:
+  timeout: 3s
+  account:
+    endpoint: discovery:///gateapi:account
+    service_dns: account.gateapi.internal
+  billing:
+    endpoint: discovery:///gateapi:billing
+    service_dns: billing.gateapi.internal
+  operations:
+    endpoint: discovery:///gateapi:operations
+    service_dns: operations.gateapi.internal

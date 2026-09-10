@@ -25,8 +25,10 @@ const (
 type Bootstrap struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Server        *Server                `protobuf:"bytes,1,opt,name=server,proto3" json:"server,omitempty"`
-	Data          *Data                  `protobuf:"bytes,2,opt,name=data,proto3" json:"data,omitempty"`
-	Consul        *Consul                `protobuf:"bytes,3,opt,name=consul,proto3" json:"consul,omitempty"`
+	Discovery     *Discovery             `protobuf:"bytes,2,opt,name=discovery,proto3" json:"discovery,omitempty"`
+	Observability *Observability         `protobuf:"bytes,3,opt,name=observability,proto3" json:"observability,omitempty"`
+	Security      *Security              `protobuf:"bytes,4,opt,name=security,proto3" json:"security,omitempty"`
+	Clients       *Clients               `protobuf:"bytes,5,opt,name=clients,proto3" json:"clients,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -68,16 +70,30 @@ func (x *Bootstrap) GetServer() *Server {
 	return nil
 }
 
-func (x *Bootstrap) GetData() *Data {
+func (x *Bootstrap) GetDiscovery() *Discovery {
 	if x != nil {
-		return x.Data
+		return x.Discovery
 	}
 	return nil
 }
 
-func (x *Bootstrap) GetConsul() *Consul {
+func (x *Bootstrap) GetObservability() *Observability {
 	if x != nil {
-		return x.Consul
+		return x.Observability
+	}
+	return nil
+}
+
+func (x *Bootstrap) GetSecurity() *Security {
+	if x != nil {
+		return x.Security
+	}
+	return nil
+}
+
+func (x *Bootstrap) GetClients() *Clients {
+	if x != nil {
+		return x.Clients
 	}
 	return nil
 }
@@ -85,6 +101,7 @@ func (x *Bootstrap) GetConsul() *Consul {
 type Server struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Http          *Server_HTTP           `protobuf:"bytes,1,opt,name=http,proto3" json:"http,omitempty"`
+	Management    *Server_Management     `protobuf:"bytes,2,opt,name=management,proto3" json:"management,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -126,76 +143,40 @@ func (x *Server) GetHttp() *Server_HTTP {
 	return nil
 }
 
-type Data struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Redis         *Data_Redis            `protobuf:"bytes,1,opt,name=redis,proto3" json:"redis,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *Data) Reset() {
-	*x = Data{}
-	mi := &file_conf_proto_msgTypes[2]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *Data) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*Data) ProtoMessage() {}
-
-func (x *Data) ProtoReflect() protoreflect.Message {
-	mi := &file_conf_proto_msgTypes[2]
+func (x *Server) GetManagement() *Server_Management {
 	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use Data.ProtoReflect.Descriptor instead.
-func (*Data) Descriptor() ([]byte, []int) {
-	return file_conf_proto_rawDescGZIP(), []int{2}
-}
-
-func (x *Data) GetRedis() *Data_Redis {
-	if x != nil {
-		return x.Redis
+		return x.Management
 	}
 	return nil
 }
 
-type Consul struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Address       string                 `protobuf:"bytes,1,opt,name=address,proto3" json:"address,omitempty"`
-	Scheme        string                 `protobuf:"bytes,2,opt,name=scheme,proto3" json:"scheme,omitempty"`
-	Datacenter    string                 `protobuf:"bytes,3,opt,name=datacenter,proto3" json:"datacenter,omitempty"`
-	Token         string                 `protobuf:"bytes,4,opt,name=token,proto3" json:"token,omitempty"`
-	WaitTime      *durationpb.Duration   `protobuf:"bytes,5,opt,name=wait_time,json=waitTime,proto3" json:"wait_time,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+type Discovery struct {
+	state               protoimpl.MessageState `protogen:"open.v1"`
+	Address             string                 `protobuf:"bytes,1,opt,name=address,proto3" json:"address,omitempty"`
+	Scheme              string                 `protobuf:"bytes,2,opt,name=scheme,proto3" json:"scheme,omitempty"`
+	Token               string                 `protobuf:"bytes,3,opt,name=token,proto3" json:"token,omitempty"`
+	Datacenter          string                 `protobuf:"bytes,4,opt,name=datacenter,proto3" json:"datacenter,omitempty"`
+	Timeout             *durationpb.Duration   `protobuf:"bytes,5,opt,name=timeout,proto3" json:"timeout,omitempty"`
+	HealthCheckInterval *durationpb.Duration   `protobuf:"bytes,6,opt,name=health_check_interval,json=healthCheckInterval,proto3" json:"health_check_interval,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
-func (x *Consul) Reset() {
-	*x = Consul{}
-	mi := &file_conf_proto_msgTypes[3]
+func (x *Discovery) Reset() {
+	*x = Discovery{}
+	mi := &file_conf_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *Consul) String() string {
+func (x *Discovery) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*Consul) ProtoMessage() {}
+func (*Discovery) ProtoMessage() {}
 
-func (x *Consul) ProtoReflect() protoreflect.Message {
-	mi := &file_conf_proto_msgTypes[3]
+func (x *Discovery) ProtoReflect() protoreflect.Message {
+	mi := &file_conf_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -206,58 +187,269 @@ func (x *Consul) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use Consul.ProtoReflect.Descriptor instead.
-func (*Consul) Descriptor() ([]byte, []int) {
-	return file_conf_proto_rawDescGZIP(), []int{3}
+// Deprecated: Use Discovery.ProtoReflect.Descriptor instead.
+func (*Discovery) Descriptor() ([]byte, []int) {
+	return file_conf_proto_rawDescGZIP(), []int{2}
 }
 
-func (x *Consul) GetAddress() string {
+func (x *Discovery) GetAddress() string {
 	if x != nil {
 		return x.Address
 	}
 	return ""
 }
 
-func (x *Consul) GetScheme() string {
+func (x *Discovery) GetScheme() string {
 	if x != nil {
 		return x.Scheme
 	}
 	return ""
 }
 
-func (x *Consul) GetDatacenter() string {
-	if x != nil {
-		return x.Datacenter
-	}
-	return ""
-}
-
-func (x *Consul) GetToken() string {
+func (x *Discovery) GetToken() string {
 	if x != nil {
 		return x.Token
 	}
 	return ""
 }
 
-func (x *Consul) GetWaitTime() *durationpb.Duration {
+func (x *Discovery) GetDatacenter() string {
 	if x != nil {
-		return x.WaitTime
+		return x.Datacenter
+	}
+	return ""
+}
+
+func (x *Discovery) GetTimeout() *durationpb.Duration {
+	if x != nil {
+		return x.Timeout
+	}
+	return nil
+}
+
+func (x *Discovery) GetHealthCheckInterval() *durationpb.Duration {
+	if x != nil {
+		return x.HealthCheckInterval
+	}
+	return nil
+}
+
+type Observability struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	OtlpEndpoint     string                 `protobuf:"bytes,1,opt,name=otlp_endpoint,json=otlpEndpoint,proto3" json:"otlp_endpoint,omitempty"`
+	OtlpInsecure     bool                   `protobuf:"varint,2,opt,name=otlp_insecure,json=otlpInsecure,proto3" json:"otlp_insecure,omitempty"`
+	TraceSampleRatio float64                `protobuf:"fixed64,3,opt,name=trace_sample_ratio,json=traceSampleRatio,proto3" json:"trace_sample_ratio,omitempty"`
+	ShutdownTimeout  *durationpb.Duration   `protobuf:"bytes,4,opt,name=shutdown_timeout,json=shutdownTimeout,proto3" json:"shutdown_timeout,omitempty"`
+	TracingEnabled   bool                   `protobuf:"varint,5,opt,name=tracing_enabled,json=tracingEnabled,proto3" json:"tracing_enabled,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *Observability) Reset() {
+	*x = Observability{}
+	mi := &file_conf_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Observability) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Observability) ProtoMessage() {}
+
+func (x *Observability) ProtoReflect() protoreflect.Message {
+	mi := &file_conf_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Observability.ProtoReflect.Descriptor instead.
+func (*Observability) Descriptor() ([]byte, []int) {
+	return file_conf_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *Observability) GetOtlpEndpoint() string {
+	if x != nil {
+		return x.OtlpEndpoint
+	}
+	return ""
+}
+
+func (x *Observability) GetOtlpInsecure() bool {
+	if x != nil {
+		return x.OtlpInsecure
+	}
+	return false
+}
+
+func (x *Observability) GetTraceSampleRatio() float64 {
+	if x != nil {
+		return x.TraceSampleRatio
+	}
+	return 0
+}
+
+func (x *Observability) GetShutdownTimeout() *durationpb.Duration {
+	if x != nil {
+		return x.ShutdownTimeout
+	}
+	return nil
+}
+
+func (x *Observability) GetTracingEnabled() bool {
+	if x != nil {
+		return x.TracingEnabled
+	}
+	return false
+}
+
+type Security struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Tls           *Security_TLS          `protobuf:"bytes,1,opt,name=tls,proto3" json:"tls,omitempty"`
+	Identity      *Security_Identity     `protobuf:"bytes,2,opt,name=identity,proto3" json:"identity,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Security) Reset() {
+	*x = Security{}
+	mi := &file_conf_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Security) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Security) ProtoMessage() {}
+
+func (x *Security) ProtoReflect() protoreflect.Message {
+	mi := &file_conf_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Security.ProtoReflect.Descriptor instead.
+func (*Security) Descriptor() ([]byte, []int) {
+	return file_conf_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *Security) GetTls() *Security_TLS {
+	if x != nil {
+		return x.Tls
+	}
+	return nil
+}
+
+func (x *Security) GetIdentity() *Security_Identity {
+	if x != nil {
+		return x.Identity
+	}
+	return nil
+}
+
+type Clients struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Timeout       *durationpb.Duration   `protobuf:"bytes,1,opt,name=timeout,proto3" json:"timeout,omitempty"`
+	Account       *Clients_Target        `protobuf:"bytes,2,opt,name=account,proto3" json:"account,omitempty"`
+	Billing       *Clients_Target        `protobuf:"bytes,3,opt,name=billing,proto3" json:"billing,omitempty"`
+	Operations    *Clients_Target        `protobuf:"bytes,4,opt,name=operations,proto3" json:"operations,omitempty"`
+	Scheduler     *Clients_Target        `protobuf:"bytes,5,opt,name=scheduler,proto3" json:"scheduler,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Clients) Reset() {
+	*x = Clients{}
+	mi := &file_conf_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Clients) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Clients) ProtoMessage() {}
+
+func (x *Clients) ProtoReflect() protoreflect.Message {
+	mi := &file_conf_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Clients.ProtoReflect.Descriptor instead.
+func (*Clients) Descriptor() ([]byte, []int) {
+	return file_conf_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *Clients) GetTimeout() *durationpb.Duration {
+	if x != nil {
+		return x.Timeout
+	}
+	return nil
+}
+
+func (x *Clients) GetAccount() *Clients_Target {
+	if x != nil {
+		return x.Account
+	}
+	return nil
+}
+
+func (x *Clients) GetBilling() *Clients_Target {
+	if x != nil {
+		return x.Billing
+	}
+	return nil
+}
+
+func (x *Clients) GetOperations() *Clients_Target {
+	if x != nil {
+		return x.Operations
+	}
+	return nil
+}
+
+func (x *Clients) GetScheduler() *Clients_Target {
+	if x != nil {
+		return x.Scheduler
 	}
 	return nil
 }
 
 type Server_HTTP struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Network       string                 `protobuf:"bytes,1,opt,name=network,proto3" json:"network,omitempty"`
-	Addr          string                 `protobuf:"bytes,2,opt,name=addr,proto3" json:"addr,omitempty"`
-	Timeout       *durationpb.Duration   `protobuf:"bytes,3,opt,name=timeout,proto3" json:"timeout,omitempty"`
+	Addr          string                 `protobuf:"bytes,1,opt,name=addr,proto3" json:"addr,omitempty"`
+	Timeout       *durationpb.Duration   `protobuf:"bytes,2,opt,name=timeout,proto3" json:"timeout,omitempty"`
+	AdvertiseAddr string                 `protobuf:"bytes,4,opt,name=advertise_addr,json=advertiseAddr,proto3" json:"advertise_addr,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Server_HTTP) Reset() {
 	*x = Server_HTTP{}
-	mi := &file_conf_proto_msgTypes[4]
+	mi := &file_conf_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -269,7 +461,7 @@ func (x *Server_HTTP) String() string {
 func (*Server_HTTP) ProtoMessage() {}
 
 func (x *Server_HTTP) ProtoReflect() protoreflect.Message {
-	mi := &file_conf_proto_msgTypes[4]
+	mi := &file_conf_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -283,13 +475,6 @@ func (x *Server_HTTP) ProtoReflect() protoreflect.Message {
 // Deprecated: Use Server_HTTP.ProtoReflect.Descriptor instead.
 func (*Server_HTTP) Descriptor() ([]byte, []int) {
 	return file_conf_proto_rawDescGZIP(), []int{1, 0}
-}
-
-func (x *Server_HTTP) GetNetwork() string {
-	if x != nil {
-		return x.Network
-	}
-	return ""
 }
 
 func (x *Server_HTTP) GetAddr() string {
@@ -306,38 +491,39 @@ func (x *Server_HTTP) GetTimeout() *durationpb.Duration {
 	return nil
 }
 
-type Data_Redis struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Addr          string                 `protobuf:"bytes,1,opt,name=addr,proto3" json:"addr,omitempty"`
-	Username      string                 `protobuf:"bytes,2,opt,name=username,proto3" json:"username,omitempty"`
-	Password      string                 `protobuf:"bytes,3,opt,name=Password,proto3" json:"Password,omitempty"`
-	DB            int32                  `protobuf:"varint,4,opt,name=d_b,json=dB,proto3" json:"d_b,omitempty"`
-	DialTimeout   *durationpb.Duration   `protobuf:"bytes,5,opt,name=dial_timeout,json=dialTimeout,proto3" json:"dial_timeout,omitempty"`
-	ReadTimeout   *durationpb.Duration   `protobuf:"bytes,6,opt,name=read_timeout,json=readTimeout,proto3" json:"read_timeout,omitempty"`
-	WriteTimeout  *durationpb.Duration   `protobuf:"bytes,7,opt,name=write_timeout,json=writeTimeout,proto3" json:"write_timeout,omitempty"`
-	PoolSize      int32                  `protobuf:"varint,8,opt,name=pool_size,json=poolSize,proto3" json:"pool_size,omitempty"`
-	MinIdleConns  int32                  `protobuf:"varint,9,opt,name=min_idle_conns,json=minIdleConns,proto3" json:"min_idle_conns,omitempty"`
-	EnableTls     bool                   `protobuf:"varint,10,opt,name=enable_tls,json=enableTls,proto3" json:"enable_tls,omitempty"`
-	Host          string                 `protobuf:"bytes,11,opt,name=host,proto3" json:"host,omitempty"`
+func (x *Server_HTTP) GetAdvertiseAddr() string {
+	if x != nil {
+		return x.AdvertiseAddr
+	}
+	return ""
+}
+
+type Server_Management struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// A private management listener, never a business HTTP endpoint.
+	Addr    string               `protobuf:"bytes,1,opt,name=addr,proto3" json:"addr,omitempty"`
+	Timeout *durationpb.Duration `protobuf:"bytes,2,opt,name=timeout,proto3" json:"timeout,omitempty"`
+	// Explicit host:port reachable by the Consul agent and metrics collector.
+	AdvertiseAddr string `protobuf:"bytes,3,opt,name=advertise_addr,json=advertiseAddr,proto3" json:"advertise_addr,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *Data_Redis) Reset() {
-	*x = Data_Redis{}
-	mi := &file_conf_proto_msgTypes[5]
+func (x *Server_Management) Reset() {
+	*x = Server_Management{}
+	mi := &file_conf_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *Data_Redis) String() string {
+func (x *Server_Management) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*Data_Redis) ProtoMessage() {}
+func (*Server_Management) ProtoMessage() {}
 
-func (x *Data_Redis) ProtoReflect() protoreflect.Message {
-	mi := &file_conf_proto_msgTypes[5]
+func (x *Server_Management) ProtoReflect() protoreflect.Message {
+	mi := &file_conf_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -348,84 +534,209 @@ func (x *Data_Redis) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use Data_Redis.ProtoReflect.Descriptor instead.
-func (*Data_Redis) Descriptor() ([]byte, []int) {
-	return file_conf_proto_rawDescGZIP(), []int{2, 0}
+// Deprecated: Use Server_Management.ProtoReflect.Descriptor instead.
+func (*Server_Management) Descriptor() ([]byte, []int) {
+	return file_conf_proto_rawDescGZIP(), []int{1, 1}
 }
 
-func (x *Data_Redis) GetAddr() string {
+func (x *Server_Management) GetAddr() string {
 	if x != nil {
 		return x.Addr
 	}
 	return ""
 }
 
-func (x *Data_Redis) GetUsername() string {
+func (x *Server_Management) GetTimeout() *durationpb.Duration {
 	if x != nil {
-		return x.Username
+		return x.Timeout
+	}
+	return nil
+}
+
+func (x *Server_Management) GetAdvertiseAddr() string {
+	if x != nil {
+		return x.AdvertiseAddr
 	}
 	return ""
 }
 
-func (x *Data_Redis) GetPassword() string {
+type Security_TLS struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	CertFile      string                 `protobuf:"bytes,1,opt,name=cert_file,json=certFile,proto3" json:"cert_file,omitempty"`
+	KeyFile       string                 `protobuf:"bytes,2,opt,name=key_file,json=keyFile,proto3" json:"key_file,omitempty"`
+	CaFile        string                 `protobuf:"bytes,3,opt,name=ca_file,json=caFile,proto3" json:"ca_file,omitempty"`
+	ServiceDns    string                 `protobuf:"bytes,4,opt,name=service_dns,json=serviceDns,proto3" json:"service_dns,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Security_TLS) Reset() {
+	*x = Security_TLS{}
+	mi := &file_conf_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Security_TLS) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Security_TLS) ProtoMessage() {}
+
+func (x *Security_TLS) ProtoReflect() protoreflect.Message {
+	mi := &file_conf_proto_msgTypes[8]
 	if x != nil {
-		return x.Password
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Security_TLS.ProtoReflect.Descriptor instead.
+func (*Security_TLS) Descriptor() ([]byte, []int) {
+	return file_conf_proto_rawDescGZIP(), []int{4, 0}
+}
+
+func (x *Security_TLS) GetCertFile() string {
+	if x != nil {
+		return x.CertFile
 	}
 	return ""
 }
 
-func (x *Data_Redis) GetDB() int32 {
+func (x *Security_TLS) GetKeyFile() string {
 	if x != nil {
-		return x.DB
+		return x.KeyFile
 	}
-	return 0
+	return ""
 }
 
-func (x *Data_Redis) GetDialTimeout() *durationpb.Duration {
+func (x *Security_TLS) GetCaFile() string {
 	if x != nil {
-		return x.DialTimeout
+		return x.CaFile
+	}
+	return ""
+}
+
+func (x *Security_TLS) GetServiceDns() string {
+	if x != nil {
+		return x.ServiceDns
+	}
+	return ""
+}
+
+type Security_Identity struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// PKCS#8 private PEM and issuer DNS -> PKIX public PEM files.
+	SigningKeyFile       string               `protobuf:"bytes,1,opt,name=signing_key_file,json=signingKeyFile,proto3" json:"signing_key_file,omitempty"`
+	VerificationKeyFiles map[string]string    `protobuf:"bytes,2,rep,name=verification_key_files,json=verificationKeyFiles,proto3" json:"verification_key_files,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	Ttl                  *durationpb.Duration `protobuf:"bytes,3,opt,name=ttl,proto3" json:"ttl,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
+}
+
+func (x *Security_Identity) Reset() {
+	*x = Security_Identity{}
+	mi := &file_conf_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Security_Identity) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Security_Identity) ProtoMessage() {}
+
+func (x *Security_Identity) ProtoReflect() protoreflect.Message {
+	mi := &file_conf_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Security_Identity.ProtoReflect.Descriptor instead.
+func (*Security_Identity) Descriptor() ([]byte, []int) {
+	return file_conf_proto_rawDescGZIP(), []int{4, 1}
+}
+
+func (x *Security_Identity) GetSigningKeyFile() string {
+	if x != nil {
+		return x.SigningKeyFile
+	}
+	return ""
+}
+
+func (x *Security_Identity) GetVerificationKeyFiles() map[string]string {
+	if x != nil {
+		return x.VerificationKeyFiles
 	}
 	return nil
 }
 
-func (x *Data_Redis) GetReadTimeout() *durationpb.Duration {
+func (x *Security_Identity) GetTtl() *durationpb.Duration {
 	if x != nil {
-		return x.ReadTimeout
+		return x.Ttl
 	}
 	return nil
 }
 
-func (x *Data_Redis) GetWriteTimeout() *durationpb.Duration {
-	if x != nil {
-		return x.WriteTimeout
-	}
-	return nil
+type Clients_Target struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Endpoint      string                 `protobuf:"bytes,1,opt,name=endpoint,proto3" json:"endpoint,omitempty"`
+	ServiceDns    string                 `protobuf:"bytes,2,opt,name=service_dns,json=serviceDns,proto3" json:"service_dns,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
-func (x *Data_Redis) GetPoolSize() int32 {
-	if x != nil {
-		return x.PoolSize
-	}
-	return 0
+func (x *Clients_Target) Reset() {
+	*x = Clients_Target{}
+	mi := &file_conf_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
 }
 
-func (x *Data_Redis) GetMinIdleConns() int32 {
-	if x != nil {
-		return x.MinIdleConns
-	}
-	return 0
+func (x *Clients_Target) String() string {
+	return protoimpl.X.MessageStringOf(x)
 }
 
-func (x *Data_Redis) GetEnableTls() bool {
+func (*Clients_Target) ProtoMessage() {}
+
+func (x *Clients_Target) ProtoReflect() protoreflect.Message {
+	mi := &file_conf_proto_msgTypes[11]
 	if x != nil {
-		return x.EnableTls
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
 	}
-	return false
+	return mi.MessageOf(x)
 }
 
-func (x *Data_Redis) GetHost() string {
+// Deprecated: Use Clients_Target.ProtoReflect.Descriptor instead.
+func (*Clients_Target) Descriptor() ([]byte, []int) {
+	return file_conf_proto_rawDescGZIP(), []int{5, 0}
+}
+
+func (x *Clients_Target) GetEndpoint() string {
 	if x != nil {
-		return x.Host
+		return x.Endpoint
+	}
+	return ""
+}
+
+func (x *Clients_Target) GetServiceDns() string {
+	if x != nil {
+		return x.ServiceDns
 	}
 	return ""
 }
@@ -435,42 +746,70 @@ var File_conf_proto protoreflect.FileDescriptor
 const file_conf_proto_rawDesc = "" +
 	"\n" +
 	"\n" +
-	"conf.proto\x12\n" +
-	"kratos.api\x1a\x1egoogle/protobuf/duration.proto\"\x89\x01\n" +
-	"\tBootstrap\x12*\n" +
-	"\x06server\x18\x01 \x01(\v2\x12.kratos.api.ServerR\x06server\x12$\n" +
-	"\x04data\x18\x02 \x01(\v2\x10.kratos.api.DataR\x04data\x12*\n" +
-	"\x06consul\x18\x03 \x01(\v2\x12.kratos.api.ConsulR\x06consul\"\xa0\x01\n" +
-	"\x06Server\x12+\n" +
-	"\x04http\x18\x01 \x01(\v2\x17.kratos.api.Server.HTTPR\x04http\x1ai\n" +
-	"\x04HTTP\x12\x18\n" +
-	"\anetwork\x18\x01 \x01(\tR\anetwork\x12\x12\n" +
-	"\x04addr\x18\x02 \x01(\tR\x04addr\x123\n" +
-	"\atimeout\x18\x03 \x01(\v2\x19.google.protobuf.DurationR\atimeout\"\xcd\x03\n" +
-	"\x04Data\x12,\n" +
-	"\x05redis\x18\x01 \x01(\v2\x16.kratos.api.Data.RedisR\x05redis\x1a\x96\x03\n" +
-	"\x05Redis\x12\x12\n" +
-	"\x04addr\x18\x01 \x01(\tR\x04addr\x12\x1a\n" +
-	"\busername\x18\x02 \x01(\tR\busername\x12\x1a\n" +
-	"\bPassword\x18\x03 \x01(\tR\bPassword\x12\x0f\n" +
-	"\x03d_b\x18\x04 \x01(\x05R\x02dB\x12<\n" +
-	"\fdial_timeout\x18\x05 \x01(\v2\x19.google.protobuf.DurationR\vdialTimeout\x12<\n" +
-	"\fread_timeout\x18\x06 \x01(\v2\x19.google.protobuf.DurationR\vreadTimeout\x12>\n" +
-	"\rwrite_timeout\x18\a \x01(\v2\x19.google.protobuf.DurationR\fwriteTimeout\x12\x1b\n" +
-	"\tpool_size\x18\b \x01(\x05R\bpoolSize\x12$\n" +
-	"\x0emin_idle_conns\x18\t \x01(\x05R\fminIdleConns\x12\x1d\n" +
+	"conf.proto\x12\x12gateapi.admin.conf\x1a\x1egoogle/protobuf/duration.proto\"\xb6\x02\n" +
+	"\tBootstrap\x122\n" +
+	"\x06server\x18\x01 \x01(\v2\x1a.gateapi.admin.conf.ServerR\x06server\x12;\n" +
+	"\tdiscovery\x18\x02 \x01(\v2\x1d.gateapi.admin.conf.DiscoveryR\tdiscovery\x12G\n" +
+	"\robservability\x18\x03 \x01(\v2!.gateapi.admin.conf.ObservabilityR\robservability\x128\n" +
+	"\bsecurity\x18\x04 \x01(\v2\x1c.gateapi.admin.conf.SecurityR\bsecurity\x125\n" +
+	"\aclients\x18\x05 \x01(\v2\x1b.gateapi.admin.conf.ClientsR\aclients\"\xfa\x02\n" +
+	"\x06Server\x123\n" +
+	"\x04http\x18\x01 \x01(\v2\x1f.gateapi.admin.conf.Server.HTTPR\x04http\x12E\n" +
 	"\n" +
-	"enable_tls\x18\n" +
-	" \x01(\bR\tenableTls\x12\x12\n" +
-	"\x04host\x18\v \x01(\tR\x04host\"\xa8\x01\n" +
-	"\x06Consul\x12\x18\n" +
+	"management\x18\x02 \x01(\v2%.gateapi.admin.conf.Server.ManagementR\n" +
+	"management\x1av\n" +
+	"\x04HTTP\x12\x12\n" +
+	"\x04addr\x18\x01 \x01(\tR\x04addr\x123\n" +
+	"\atimeout\x18\x02 \x01(\v2\x19.google.protobuf.DurationR\atimeout\x12%\n" +
+	"\x0eadvertise_addr\x18\x04 \x01(\tR\radvertiseAddr\x1a|\n" +
+	"\n" +
+	"Management\x12\x12\n" +
+	"\x04addr\x18\x01 \x01(\tR\x04addr\x123\n" +
+	"\atimeout\x18\x02 \x01(\v2\x19.google.protobuf.DurationR\atimeout\x12%\n" +
+	"\x0eadvertise_addr\x18\x03 \x01(\tR\radvertiseAddr\"\xf7\x01\n" +
+	"\tDiscovery\x12\x18\n" +
 	"\aaddress\x18\x01 \x01(\tR\aaddress\x12\x16\n" +
-	"\x06scheme\x18\x02 \x01(\tR\x06scheme\x12\x1e\n" +
+	"\x06scheme\x18\x02 \x01(\tR\x06scheme\x12\x14\n" +
+	"\x05token\x18\x03 \x01(\tR\x05token\x12\x1e\n" +
 	"\n" +
-	"datacenter\x18\x03 \x01(\tR\n" +
-	"datacenter\x12\x14\n" +
-	"\x05token\x18\x04 \x01(\tR\x05token\x126\n" +
-	"\twait_time\x18\x05 \x01(\v2\x19.google.protobuf.DurationR\bwaitTimeB\x1cZ\x1agateapi/internal/conf;confb\x06proto3"
+	"datacenter\x18\x04 \x01(\tR\n" +
+	"datacenter\x123\n" +
+	"\atimeout\x18\x05 \x01(\v2\x19.google.protobuf.DurationR\atimeout\x12M\n" +
+	"\x15health_check_interval\x18\x06 \x01(\v2\x19.google.protobuf.DurationR\x13healthCheckInterval\"\xf6\x01\n" +
+	"\rObservability\x12#\n" +
+	"\rotlp_endpoint\x18\x01 \x01(\tR\fotlpEndpoint\x12#\n" +
+	"\rotlp_insecure\x18\x02 \x01(\bR\fotlpInsecure\x12,\n" +
+	"\x12trace_sample_ratio\x18\x03 \x01(\x01R\x10traceSampleRatio\x12D\n" +
+	"\x10shutdown_timeout\x18\x04 \x01(\v2\x19.google.protobuf.DurationR\x0fshutdownTimeout\x12'\n" +
+	"\x0ftracing_enabled\x18\x05 \x01(\bR\x0etracingEnabled\"\x9e\x04\n" +
+	"\bSecurity\x122\n" +
+	"\x03tls\x18\x01 \x01(\v2 .gateapi.admin.conf.Security.TLSR\x03tls\x12A\n" +
+	"\bidentity\x18\x02 \x01(\v2%.gateapi.admin.conf.Security.IdentityR\bidentity\x1aw\n" +
+	"\x03TLS\x12\x1b\n" +
+	"\tcert_file\x18\x01 \x01(\tR\bcertFile\x12\x19\n" +
+	"\bkey_file\x18\x02 \x01(\tR\akeyFile\x12\x17\n" +
+	"\aca_file\x18\x03 \x01(\tR\x06caFile\x12\x1f\n" +
+	"\vservice_dns\x18\x04 \x01(\tR\n" +
+	"serviceDns\x1a\xa1\x02\n" +
+	"\bIdentity\x12(\n" +
+	"\x10signing_key_file\x18\x01 \x01(\tR\x0esigningKeyFile\x12u\n" +
+	"\x16verification_key_files\x18\x02 \x03(\v2?.gateapi.admin.conf.Security.Identity.VerificationKeyFilesEntryR\x14verificationKeyFiles\x12+\n" +
+	"\x03ttl\x18\x03 \x01(\v2\x19.google.protobuf.DurationR\x03ttl\x1aG\n" +
+	"\x19VerificationKeyFilesEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x87\x03\n" +
+	"\aClients\x123\n" +
+	"\atimeout\x18\x01 \x01(\v2\x19.google.protobuf.DurationR\atimeout\x12<\n" +
+	"\aaccount\x18\x02 \x01(\v2\".gateapi.admin.conf.Clients.TargetR\aaccount\x12<\n" +
+	"\abilling\x18\x03 \x01(\v2\".gateapi.admin.conf.Clients.TargetR\abilling\x12B\n" +
+	"\n" +
+	"operations\x18\x04 \x01(\v2\".gateapi.admin.conf.Clients.TargetR\n" +
+	"operations\x12@\n" +
+	"\tscheduler\x18\x05 \x01(\v2\".gateapi.admin.conf.Clients.TargetR\tscheduler\x1aE\n" +
+	"\x06Target\x12\x1a\n" +
+	"\bendpoint\x18\x01 \x01(\tR\bendpoint\x12\x1f\n" +
+	"\vservice_dns\x18\x02 \x01(\tR\n" +
+	"serviceDnsB2Z0github.com/gucooing/gateapi/apps/admin/conf;confb\x06proto3"
 
 var (
 	file_conf_proto_rawDescOnce sync.Once
@@ -484,32 +823,49 @@ func file_conf_proto_rawDescGZIP() []byte {
 	return file_conf_proto_rawDescData
 }
 
-var file_conf_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
+var file_conf_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
 var file_conf_proto_goTypes = []any{
-	(*Bootstrap)(nil),           // 0: kratos.api.Bootstrap
-	(*Server)(nil),              // 1: kratos.api.Server
-	(*Data)(nil),                // 2: kratos.api.Data
-	(*Consul)(nil),              // 3: kratos.api.Consul
-	(*Server_HTTP)(nil),         // 4: kratos.api.Server.HTTP
-	(*Data_Redis)(nil),          // 5: kratos.api.Data.Redis
-	(*durationpb.Duration)(nil), // 6: google.protobuf.Duration
+	(*Bootstrap)(nil),           // 0: gateapi.admin.conf.Bootstrap
+	(*Server)(nil),              // 1: gateapi.admin.conf.Server
+	(*Discovery)(nil),           // 2: gateapi.admin.conf.Discovery
+	(*Observability)(nil),       // 3: gateapi.admin.conf.Observability
+	(*Security)(nil),            // 4: gateapi.admin.conf.Security
+	(*Clients)(nil),             // 5: gateapi.admin.conf.Clients
+	(*Server_HTTP)(nil),         // 6: gateapi.admin.conf.Server.HTTP
+	(*Server_Management)(nil),   // 7: gateapi.admin.conf.Server.Management
+	(*Security_TLS)(nil),        // 8: gateapi.admin.conf.Security.TLS
+	(*Security_Identity)(nil),   // 9: gateapi.admin.conf.Security.Identity
+	nil,                         // 10: gateapi.admin.conf.Security.Identity.VerificationKeyFilesEntry
+	(*Clients_Target)(nil),      // 11: gateapi.admin.conf.Clients.Target
+	(*durationpb.Duration)(nil), // 12: google.protobuf.Duration
 }
 var file_conf_proto_depIdxs = []int32{
-	1,  // 0: kratos.api.Bootstrap.server:type_name -> kratos.api.Server
-	2,  // 1: kratos.api.Bootstrap.data:type_name -> kratos.api.Data
-	3,  // 2: kratos.api.Bootstrap.consul:type_name -> kratos.api.Consul
-	4,  // 3: kratos.api.Server.http:type_name -> kratos.api.Server.HTTP
-	5,  // 4: kratos.api.Data.redis:type_name -> kratos.api.Data.Redis
-	6,  // 5: kratos.api.Consul.wait_time:type_name -> google.protobuf.Duration
-	6,  // 6: kratos.api.Server.HTTP.timeout:type_name -> google.protobuf.Duration
-	6,  // 7: kratos.api.Data.Redis.dial_timeout:type_name -> google.protobuf.Duration
-	6,  // 8: kratos.api.Data.Redis.read_timeout:type_name -> google.protobuf.Duration
-	6,  // 9: kratos.api.Data.Redis.write_timeout:type_name -> google.protobuf.Duration
-	10, // [10:10] is the sub-list for method output_type
-	10, // [10:10] is the sub-list for method input_type
-	10, // [10:10] is the sub-list for extension type_name
-	10, // [10:10] is the sub-list for extension extendee
-	0,  // [0:10] is the sub-list for field type_name
+	1,  // 0: gateapi.admin.conf.Bootstrap.server:type_name -> gateapi.admin.conf.Server
+	2,  // 1: gateapi.admin.conf.Bootstrap.discovery:type_name -> gateapi.admin.conf.Discovery
+	3,  // 2: gateapi.admin.conf.Bootstrap.observability:type_name -> gateapi.admin.conf.Observability
+	4,  // 3: gateapi.admin.conf.Bootstrap.security:type_name -> gateapi.admin.conf.Security
+	5,  // 4: gateapi.admin.conf.Bootstrap.clients:type_name -> gateapi.admin.conf.Clients
+	6,  // 5: gateapi.admin.conf.Server.http:type_name -> gateapi.admin.conf.Server.HTTP
+	7,  // 6: gateapi.admin.conf.Server.management:type_name -> gateapi.admin.conf.Server.Management
+	12, // 7: gateapi.admin.conf.Discovery.timeout:type_name -> google.protobuf.Duration
+	12, // 8: gateapi.admin.conf.Discovery.health_check_interval:type_name -> google.protobuf.Duration
+	12, // 9: gateapi.admin.conf.Observability.shutdown_timeout:type_name -> google.protobuf.Duration
+	8,  // 10: gateapi.admin.conf.Security.tls:type_name -> gateapi.admin.conf.Security.TLS
+	9,  // 11: gateapi.admin.conf.Security.identity:type_name -> gateapi.admin.conf.Security.Identity
+	12, // 12: gateapi.admin.conf.Clients.timeout:type_name -> google.protobuf.Duration
+	11, // 13: gateapi.admin.conf.Clients.account:type_name -> gateapi.admin.conf.Clients.Target
+	11, // 14: gateapi.admin.conf.Clients.billing:type_name -> gateapi.admin.conf.Clients.Target
+	11, // 15: gateapi.admin.conf.Clients.operations:type_name -> gateapi.admin.conf.Clients.Target
+	11, // 16: gateapi.admin.conf.Clients.scheduler:type_name -> gateapi.admin.conf.Clients.Target
+	12, // 17: gateapi.admin.conf.Server.HTTP.timeout:type_name -> google.protobuf.Duration
+	12, // 18: gateapi.admin.conf.Server.Management.timeout:type_name -> google.protobuf.Duration
+	10, // 19: gateapi.admin.conf.Security.Identity.verification_key_files:type_name -> gateapi.admin.conf.Security.Identity.VerificationKeyFilesEntry
+	12, // 20: gateapi.admin.conf.Security.Identity.ttl:type_name -> google.protobuf.Duration
+	21, // [21:21] is the sub-list for method output_type
+	21, // [21:21] is the sub-list for method input_type
+	21, // [21:21] is the sub-list for extension type_name
+	21, // [21:21] is the sub-list for extension extendee
+	0,  // [0:21] is the sub-list for field type_name
 }
 
 func init() { file_conf_proto_init() }
@@ -523,7 +879,7 @@ func file_conf_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_conf_proto_rawDesc), len(file_conf_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   6,
+			NumMessages:   12,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

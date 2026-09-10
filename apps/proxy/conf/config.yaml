@@ -1,0 +1,44 @@
+server:
+  http:
+    network: tcp
+    addr: ${HTTP_ADDR:0.0.0.0:8002}
+    advertise_addr: ${HTTP_ADVERTISE_ADDR:127.0.0.1:8002}
+    read_header_timeout: 5s
+    idle_timeout: 120s
+    max_header_bytes: 1048576
+  management:
+    addr: ${MANAGEMENT_ADDR:127.0.0.1:9102}
+    advertise_addr: ${MANAGEMENT_ADVERTISE_ADDR:127.0.0.1:9102}
+    timeout: 3s
+execution:
+  max_duration: ${PROXY_MAX_DURATION:600s}
+discovery:
+  address: ${CONSUL_ADDRESS:127.0.0.1:8500}
+  scheme: ${CONSUL_SCHEME:http}
+  token: "${CONSUL_TOKEN:}"
+  datacenter: "${CONSUL_DATACENTER:}"
+  timeout: 5s
+  health_check_interval: 10s
+observability:
+  otlp_endpoint: "${OTLP_ENDPOINT:}"
+  otlp_insecure: ${OTLP_INSECURE:false}
+  trace_sample_ratio: ${TRACE_SAMPLE_RATIO:0.1}
+  shutdown_timeout: 5s
+  tracing_enabled: ${TRACING_ENABLED:true}
+data:
+  postgres:
+    dsn: "${POSTGRES_DSN}"
+    max_open_conns: 20
+    max_idle_conns: 5
+    conn_max_idle_time: 300s
+    conn_max_lifetime: 1800s
+    ping_timeout: 5s
+  nats:
+    servers:
+      - "${NATS_URL:nats://127.0.0.1:4222}"
+    credentials_file: "${NATS_CREDENTIALS_FILE}"
+    connect_timeout: 5s
+    drain_timeout: 10s
+    reconnect_wait: 2s
+    max_reconnects: 10
+    reconnect_buffer_size: 1048576

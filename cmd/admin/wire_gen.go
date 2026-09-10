@@ -7,49 +7,55 @@
 package main
 
 import (
-	"github.com/go-kratos/kratos/v3"
-	"github.com/gucooing/gateapi/apps/admin/biz"
+	"context"
 	"github.com/gucooing/gateapi/apps/admin/conf"
-	"github.com/gucooing/gateapi/apps/admin/data"
 	"github.com/gucooing/gateapi/apps/admin/server"
-	"github.com/gucooing/gateapi/apps/admin/service"
-	"github.com/gucooing/gateapi/pkg/grpc"
+	"github.com/gucooing/gateapi/pkg/bootstrap"
+	"github.com/gucooing/gateapi/pkg/observability"
 	"log/slog"
-)
-
-import (
-	_ "go.uber.org/automaxprocs"
 )
 
 // Injectors from wire.go:
 
-// wireApp init kratos application.
-func wireApp(confServer *conf.Server, confData *conf.Data, consul *conf.Consul, logger *slog.Logger) (*kratos.App, func(), error) {
-	dataData, err := data.NewData(confData)
+func wireApp(contextContext context.Context, info bootstrap.Info, confBootstrap *conf.Bootstrap, logger *slog.Logger) (*bootstrap.App, func(), error) {
+	discovery := confBootstrap.Discovery
+	confServer := confBootstrap.Server
+	client, cleanup, err := newDiscovery(discovery, confServer, logger)
 	if err != nil {
 		return nil, nil, err
 	}
-	authRepo := data.NewAuthRepo(dataData)
-	discovery, err := server.NewDiscovery(consul)
+	health := newHealth()
+	metrics, err := observability.NewMetrics()
 	if err != nil {
+		cleanup()
 		return nil, nil, err
 	}
-	businessClient, err := grpc.NewBusinessGrpcClient(discovery)
+	confObservability := confBootstrap.Observability
+	tracing, cleanup2, err := newTracing(contextContext, confObservability, info, logger)
 	if err != nil {
+		cleanup()
 		return nil, nil, err
 	}
-	authUsecase := biz.NewAuthUsecase(authRepo, businessClient)
-	authService := service.NewAuthService(authUsecase)
-	httpServer := server.NewHTTPServer(confServer, authService)
-	registrar, err := server.NewRegistrar(consul)
+	httpServer, err := server.NewHTTPServer(confServer, health, metrics, tracing)
 	if err != nil {
+		cleanup2()
+		cleanup()
 		return nil, nil, err
 	}
-	v, err := server.GetALLEndpoints(confServer)
+	managementServer, err := server.NewManagementServer(confServer, health, metrics, tracing)
 	if err != nil {
+		cleanup2()
+		cleanup()
 		return nil, nil, err
 	}
-	app := newApp(logger, httpServer, registrar, v)
+	app, err := newApp(info, logger, client, health, httpServer, managementServer)
+	if err != nil {
+		cleanup2()
+		cleanup()
+		return nil, nil, err
+	}
 	return app, func() {
+		cleanup2()
+		cleanup()
 	}, nil
 }

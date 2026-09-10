@@ -1,51 +1,77 @@
 syntax = "proto3";
-package kratos.api;
+package gateapi.admin.conf;
 
-option go_package = "gateapi/internal/conf;conf";
+option go_package = "github.com/gucooing/gateapi/apps/admin/conf;conf";
 
 import "google/protobuf/duration.proto";
 
 message Bootstrap {
   Server server = 1;
-  Data data = 2;
-  Consul consul = 3;
-  Jwt jwt = 4;
+  Discovery discovery = 2;
+  Observability observability = 3;
+  Security security = 4;
+  Clients clients = 5;
 }
 
 message Server {
   message HTTP {
-    string network = 1;
-    string addr = 2;
-    google.protobuf.Duration timeout = 3;
+    string addr = 1;
+    google.protobuf.Duration timeout = 2;
+    string advertise_addr = 4;
+  }
+  message Management {
+    // A private management listener, never a business HTTP endpoint.
+    string addr = 1;
+    google.protobuf.Duration timeout = 2;
+    // Explicit host:port reachable by the Consul agent and metrics collector.
+    string advertise_addr = 3;
   }
   HTTP http = 1;
+  Management management = 2;
 }
 
-message Data {
-  message Redis {
-    string addr = 1;
-    string username = 2;
-    string Password = 3;
-    int32 d_b = 4;
-    google.protobuf.Duration dial_timeout = 5;
-    google.protobuf.Duration read_timeout = 6;
-    google.protobuf.Duration write_timeout = 7;
-    int32 pool_size = 8;
-    int32 min_idle_conns = 9;
-    bool enable_tls = 10;
-    string host = 11;
-  }
-  Redis redis = 1;
-}
-
-message Consul {
+message Discovery {
   string address = 1;
   string scheme = 2;
-  string datacenter = 3;
-  string token = 4;
-  google.protobuf.Duration wait_time = 5;
+  string token = 3;
+  string datacenter = 4;
+  google.protobuf.Duration timeout = 5;
+  google.protobuf.Duration health_check_interval = 6;
 }
 
-message Jwt {
+message Observability {
+  string otlp_endpoint = 1;
+  bool otlp_insecure = 2;
+  double trace_sample_ratio = 3;
+  google.protobuf.Duration shutdown_timeout = 4;
+  bool tracing_enabled = 5;
+}
 
+message Security {
+  message TLS {
+    string cert_file = 1;
+    string key_file = 2;
+    string ca_file = 3;
+    string service_dns = 4;
+  }
+  message Identity {
+    // PKCS#8 private PEM and issuer DNS -> PKIX public PEM files.
+    string signing_key_file = 1;
+    map<string, string> verification_key_files = 2;
+    google.protobuf.Duration ttl = 3;
+  }
+  TLS tls = 1;
+  Identity identity = 2;
+}
+
+message Clients {
+  message Target {
+    string endpoint = 1;
+    string service_dns = 2;
+  }
+  google.protobuf.Duration timeout = 1;
+  Target account = 2;
+  Target billing = 3;
+  Target operations = 4;
+  Target scheduler = 5;
 }
