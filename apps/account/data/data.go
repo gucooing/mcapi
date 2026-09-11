@@ -3,6 +3,7 @@ package data
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"log/slog"
 	"sync"
 
@@ -73,6 +74,10 @@ func NewData(ctx context.Context, cfg *conf.Data, info bootstrap.Info, logger *s
 		return nil, nil, err
 	}
 	d.Ent = accountent.NewClient(accountent.Driver(entsql.OpenDB(dialect.Postgres, d.Postgres)))
+	if err := d.Ent.Schema.Create(ctx); err != nil {
+		cleanup()
+		return nil, nil, fmt.Errorf("auto-migrate account schema: %w", err)
+	}
 	d.Redis, err = storage.OpenRedis(ctx, cfg.RedisConfig())
 	if err != nil {
 		cleanup()
