@@ -6,8 +6,11 @@ import (
 	"log/slog"
 	"sync"
 
+	"entgo.io/ent/dialect"
+	entsql "entgo.io/ent/dialect/sql"
 	"github.com/google/wire"
 	"github.com/gucooing/gateapi/apps/account/conf"
+	accountent "github.com/gucooing/gateapi/apps/account/data/ent"
 	"github.com/gucooing/gateapi/pkg/bootstrap"
 	"github.com/gucooing/gateapi/pkg/messaging"
 	"github.com/gucooing/gateapi/pkg/observability"
@@ -18,12 +21,16 @@ import (
 
 var ProviderSet = wire.NewSet(NewData)
 
-// Data owns only infrastructure clients. Business schemas and repositories are
-// introduced with the corresponding domain contracts.
+// Data owns long-lived infrastructure clients and the account service's typed
+// Ent client. Business repositories are introduced with their domain
+// contracts; the Ent client still shares the storage pool created here.
 type Data struct {
 	Postgres *sql.DB
-	Redis    *redis.Client
-	NATS     *messaging.Client
+	// Ent shares the Postgres pool above. It is the account service's typed
+	// database client; the underlying pool remains created by pkg/storage.
+	Ent   *accountent.Client
+	Redis *redis.Client
+	NATS  *messaging.Client
 }
 
 // NewData verifies storage connectivity before the service becomes ready.
@@ -48,7 +55,13 @@ func NewData(ctx context.Context, cfg *conf.Data, info bootstrap.Info, logger *s
 				logger.Error("close Redis", "error", err)
 			}
 		}
-		if d.Postgres != nil {
+		if d.Ent != nil {
+			if err := d.Ent.Close(); err != nil {
+				logger.Error("close Ent client", "error", err)
+			}
+			d.Ent = nil
+			d.Postgres = nil
+		} else if d.Postgres != nil {
 			if err := d.Postgres.Close(); err != nil {
 				logger.Error("close PostgreSQL", "error", err)
 			}
@@ -59,6 +72,7 @@ func NewData(ctx context.Context, cfg *conf.Data, info bootstrap.Info, logger *s
 		cleanup()
 		return nil, nil, err
 	}
+	d.Ent = accountent.NewClient(accountent.Driver(entsql.OpenDB(dialect.Postgres, d.Postgres)))
 	d.Redis, err = storage.OpenRedis(ctx, cfg.RedisConfig())
 	if err != nil {
 		cleanup()

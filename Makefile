@@ -38,7 +38,7 @@ ifeq ($(strip $(ENT_SERVICES)),)
 endif
 ifneq ($(strip $(ENT_SERVICES)),)
 $(ENT_TARGETS): ent-%:
-	$(GO) run -mod=readonly entgo.io/ent/cmd/ent@v0.14.6 generate --target ./apps/$*/data/ent ./apps/$*/data/ent/schema
+	$(GO) run -mod=readonly ./tools/entgen ./apps/$*/data/ent/schema ./apps/$*/data/ent
 endif
 
 wire: $(WIRE_TARGETS)
